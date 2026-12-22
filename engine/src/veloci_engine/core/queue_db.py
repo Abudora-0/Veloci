@@ -1,10 +1,10 @@
-"""SQLite-backed download queue: dedupe + resume across runs."""
+"""SQLite-backed download queue and history: dedupe and resume across runs."""
 
 from __future__ import annotations
 
 import sqlite3
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Iterator
 
@@ -28,13 +28,15 @@ CREATE TABLE IF NOT EXISTS videos (
 );
 """
 
-# Columns added after the initial release -- existing DBs get migrated in
-# place on open rather than requiring a manual wipe.
+# Columns added after the first release; existing databases are migrated on open.
 _MIGRATED_COLUMNS = {
     "title": "TEXT",
     "duration": "REAL",
     "filesize": "INTEGER",
     "thumbnail": "TEXT",
+    "quality": "TEXT",
+    "dest_dir": "TEXT",
+    "hidden": "INTEGER NOT NULL DEFAULT 0",  # removed from the list, history kept
 }
 
 
@@ -48,6 +50,12 @@ class VideoRecord:
     duration: float | None = None
     filesize: int | None = None
     thumbnail: str | None = None
+    quality: str | None = None
+    dest_dir: str | None = None
+    added_at: str | None = None
+
+    def as_dict(self) -> dict:
+        return asdict(self)
 
 
 class QueueDB:
@@ -57,21 +65,10 @@ class QueueDB:
         self._conn.row_factory = sqlite3.Row
         self._conn.execute(_SCHEMA)
         self._migrate()
-        self._reconcile_stale_downloads()
+        # Anything still "downloading" was cut off by a crash or a forced
+        # close; paused is resumable and honest.
+        self._conn.execute("UPDATE videos SET status = ? WHERE status = ?", (PAUSED, DOWNLOADING))
         self._conn.commit()
-
-    def _reconcile_stale_downloads(self) -> None:
-        # "downloading" only ever means "a yt-dlp subprocess is live right
-        # now, tracked in Engine._active" -- that in-memory tracking can't
-        # survive the engine process exiting, so any row still marked
-        # downloading when a fresh QueueDB opens is necessarily a leftover
-        # from a previous run that was killed (crash, forced restart) rather
-        # than cleanly cancelled/paused. Left as "downloading" it shows as a
-        # permanently stuck row with no real process behind it and no way to
-        # ever update it. Paused is the honest state: resumable, not active.
-        self._conn.execute(
-            "UPDATE videos SET status = ? WHERE status = ?", (PAUSED, DOWNLOADING)
-        )
 
     def _migrate(self) -> None:
         existing = {row["name"] for row in self._conn.execute("PRAGMA table_info(videos)")}
@@ -83,70 +80,39 @@ class QueueDB:
         self._conn.close()
 
     def enqueue(self, urls: list[str]) -> int:
-        """Insert new urls as queued, skipping ones already known. Returns count added."""
-        with self._lock() as conn:
+        """Add new urls as queued and un-hide known ones. Returns count added."""
+        with self._transaction() as conn:
             before = conn.total_changes
             conn.executemany(
                 "INSERT OR IGNORE INTO videos (url, status) VALUES (?, ?)",
                 [(url, QUEUED) for url in urls],
             )
-            return conn.total_changes - before
+            added = conn.total_changes - before
+            conn.executemany("UPDATE videos SET hidden = 0 WHERE url = ?", [(url,) for url in urls])
+            return added
 
-    def list_queued_urls(self) -> list[str]:
-        with self._lock() as conn:
-            rows = conn.execute(
-                "SELECT url FROM videos WHERE status = ? ORDER BY added_at", (QUEUED,)
-            ).fetchall()
-            return [row["url"] for row in rows]
-
-    def list_startable_urls(self) -> list[str]:
-        """Queued or paused urls -- what "Download All"/"Start Queue" should pick
-        up, since a bulk start is also how a paused video gets resumed in bulk."""
-        with self._lock() as conn:
-            rows = conn.execute(
-                "SELECT url FROM videos WHERE status IN (?, ?) ORDER BY added_at", (QUEUED, PAUSED)
-            ).fetchall()
-            return [row["url"] for row in rows]
-
-    def mark_downloading(self, url: str) -> None:
-        with self._lock() as conn:
-            conn.execute(
-                "UPDATE videos SET status = ?, updated_at = datetime('now') WHERE url = ?",
-                (DOWNLOADING, url),
-            )
-
-    def mark_done(self, url: str, dest_path: str) -> None:
-        with self._lock() as conn:
-            conn.execute(
-                "UPDATE videos SET status = ?, dest_path = ?, error = NULL, "
-                "updated_at = datetime('now') WHERE url = ?",
-                (DONE, dest_path, url),
-            )
-
-    def mark_failed(self, url: str, error: str) -> None:
-        with self._lock() as conn:
+    def set_status(self, url: str, status: str, *, error: str | None = None) -> None:
+        with self._transaction() as conn:
             conn.execute(
                 "UPDATE videos SET status = ?, error = ?, updated_at = datetime('now') WHERE url = ?",
-                (FAILED, error, url),
+                (status, error, url),
             )
 
-    def mark_cancelled(self, url: str) -> None:
-        with self._lock() as conn:
-            conn.execute(
-                "UPDATE videos SET status = ?, error = NULL, updated_at = datetime('now') WHERE url = ?",
-                (CANCELLED, url),
-            )
+    def set_target(self, url: str, dest_path: str) -> None:
+        with self._transaction() as conn:
+            conn.execute("UPDATE videos SET dest_path = ? WHERE url = ?", (dest_path, url))
 
-    def mark_paused(self, url: str) -> None:
-        with self._lock() as conn:
-            conn.execute(
-                "UPDATE videos SET status = ?, error = NULL, updated_at = datetime('now') WHERE url = ?",
-                (PAUSED, url),
-            )
+    def set_choices(self, url: str, dest_dir: str, quality: str) -> None:
+        with self._transaction() as conn:
+            conn.execute("UPDATE videos SET dest_dir = ?, quality = ? WHERE url = ?", (dest_dir, quality, url))
 
-    def remove(self, url: str) -> None:
-        with self._lock() as conn:
-            conn.execute("DELETE FROM videos WHERE url = ?", (url,))
+    def hide(self, urls: list[str]) -> None:
+        with self._transaction() as conn:
+            conn.executemany("UPDATE videos SET hidden = 1 WHERE url = ?", [(url,) for url in urls])
+
+    def forget(self, urls: list[str]) -> None:
+        with self._transaction() as conn:
+            conn.executemany("DELETE FROM videos WHERE url = ?", [(url,) for url in urls])
 
     def set_metadata(
         self,
@@ -156,38 +122,33 @@ class QueueDB:
         filesize: int | None = None,
         thumbnail: str | None = None,
     ) -> None:
-        with self._lock() as conn:
+        with self._transaction() as conn:
             conn.execute(
-                "UPDATE videos SET title = ?, duration = ?, filesize = ?, thumbnail = ?, "
+                "UPDATE videos SET title = COALESCE(?, title), duration = COALESCE(?, duration), "
+                "filesize = COALESCE(?, filesize), thumbnail = COALESCE(?, thumbnail), "
                 "updated_at = datetime('now') WHERE url = ?",
                 (title, duration, filesize, thumbnail, url),
             )
 
+    def get(self, url: str) -> VideoRecord | None:
+        return self.get_records([url]).get(url)
+
     def get_records(self, urls: list[str]) -> dict[str, VideoRecord]:
-        """Current record for each url that exists (missing urls are omitted).
-        Used to enrich scan results with what's already known -- e.g. a video
-        downloaded last week shows up as done instead of re-queueing."""
+        """Records for the urls that exist; unknown urls are omitted."""
         if not urls:
             return {}
-        with self._lock() as conn:
+        with self._transaction() as conn:
             placeholders = ",".join("?" * len(urls))
-            rows = conn.execute(
-                f"SELECT * FROM videos WHERE url IN ({placeholders})", urls
-            ).fetchall()
+            rows = conn.execute(f"SELECT * FROM videos WHERE url IN ({placeholders})", urls).fetchall()
             return {row["url"]: _row_to_record(row) for row in rows}
 
-    def counts_by_status(self) -> dict[str, int]:
-        with self._lock() as conn:
-            rows = conn.execute("SELECT status, COUNT(*) AS n FROM videos GROUP BY status").fetchall()
-            return {row["status"]: row["n"] for row in rows}
-
     def list_all(self) -> list[VideoRecord]:
-        with self._lock() as conn:
-            rows = conn.execute("SELECT * FROM videos ORDER BY added_at").fetchall()
-            return [_row_to_record(r) for r in rows]
+        with self._transaction() as conn:
+            rows = conn.execute("SELECT * FROM videos WHERE hidden = 0 ORDER BY added_at DESC, rowid").fetchall()
+            return [_row_to_record(row) for row in rows]
 
     @contextmanager
-    def _lock(self) -> Iterator[sqlite3.Connection]:
+    def _transaction(self) -> Iterator[sqlite3.Connection]:
         try:
             yield self._conn
             self._conn.commit()
@@ -196,14 +157,17 @@ class QueueDB:
             raise
 
 
-def _row_to_record(row: sqlite3.Row, *, status: str | None = None) -> VideoRecord:
+def _row_to_record(row: sqlite3.Row) -> VideoRecord:
     return VideoRecord(
         url=row["url"],
-        status=status or row["status"],
+        status=row["status"],
         dest_path=row["dest_path"],
         error=row["error"],
         title=row["title"],
         duration=row["duration"],
         filesize=row["filesize"],
         thumbnail=row["thumbnail"],
+        quality=row["quality"],
+        dest_dir=row["dest_dir"],
+        added_at=row["added_at"],
     )

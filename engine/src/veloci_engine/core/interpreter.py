@@ -24,17 +24,47 @@ Two very different runtimes need to work here:
 from __future__ import annotations
 
 import os
+import shutil
 import sys
+from functools import lru_cache
+from pathlib import Path
+
+from veloci_engine.core import updater
 
 YTDLP_PASSTHROUGH_FLAG = "--ytdlp-passthrough"
 
 _PYTHON_EXECUTABLE = getattr(sys, "_base_executable", sys.executable)
 
 
+@lru_cache
+def _deno_path() -> str | None:
+    """YouTube needs a JavaScript runtime. The app ships Deno beside the engine."""
+    bundled = Path(sys.executable).with_name("deno.exe")
+    if getattr(sys, "frozen", False) and bundled.exists():
+        return str(bundled)
+    if found := shutil.which("deno"):
+        return found
+    try:
+        import deno
+
+        return deno.find_deno_bin()
+    except (ImportError, OSError):
+        return None
+
+
 def yt_dlp_command() -> list[str]:
-    if getattr(sys, "frozen", False):
-        return [sys.executable, YTDLP_PASSTHROUGH_FLAG]
-    return [_PYTHON_EXECUTABLE, "-m", "yt_dlp"]
+    if updated := updater.installed():
+        command = [str(updated)]
+    elif getattr(sys, "frozen", False):
+        command = [sys.executable, YTDLP_PASSTHROUGH_FLAG]
+    else:
+        command = [_PYTHON_EXECUTABLE, "-m", "yt_dlp"]
+    # The user's own yt-dlp config must not change how Veloci's calls behave.
+    command += ["--ignore-config", "--encoding", "utf-8"]
+    if deno := _deno_path():
+        command += ["--js-runtimes", f"deno:{deno}"]
+    # Only used if Deno is missing.
+    return [*command, "--js-runtimes", "node"]
 
 
 def subprocess_env() -> dict:
@@ -47,6 +77,9 @@ def subprocess_env() -> dict:
     PyInstaller's own bootloader for no benefit.
     """
     env = {**os.environ, "PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8"}
-    if not getattr(sys, "frozen", False):
+    if getattr(sys, "frozen", False):
+        # A downloaded yt-dlp.exe is a PyInstaller app too and must not inherit ours.
+        env["PYINSTALLER_RESET_ENVIRONMENT"] = "1"
+    else:
         env["__PYVENV_LAUNCHER__"] = sys.executable
     return env

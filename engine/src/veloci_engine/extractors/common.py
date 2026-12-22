@@ -152,6 +152,13 @@ def _increment_trailing_page_number(current_url: str) -> str | None:
     return parsed._replace(path=path + "/2/").geturl()
 
 
+def shallow_path_pattern(excluded: tuple[str, ...]) -> str:
+    """Match a single path segment that isn't a known nav page. Exclusions are
+    whole segments ("/cart/" but not "/cartoon-x/"); "wp-" is a prefix."""
+    names = "|".join(excluded)
+    return rf"^/(?!wp-|(?:{names})(?:-us|-policy|-of-service|-of-use)?(?:/|$))[^/]+/?$"
+
+
 class GenericListingExtractor:
     """Config-driven Extractor: match a video-URL pattern, paginate generically.
 
@@ -200,7 +207,9 @@ class GenericListingExtractor:
             return True
         return urlparse(url).netloc.lower().removeprefix("www.") in self.domains
 
-    def iter_video_urls(self, listing_url: str, *, max_items: int | None = None) -> Iterator[str]:
+    def iter_video_urls(
+        self, listing_url: str, *, max_items: int | None = None, proxy: str | None = None
+    ) -> Iterator[str]:
         seen: set[str] = set()
         yielded = 0
         url: str | None = listing_url
@@ -214,7 +223,7 @@ class GenericListingExtractor:
             if self.domains is not None
             else frozenset({urlparse(listing_url).netloc.lower().removeprefix("www.")})
         )
-        client = httpx.Client(headers=DEFAULT_HEADERS, follow_redirects=True, timeout=20.0)
+        client = httpx.Client(headers=DEFAULT_HEADERS, proxy=proxy, follow_redirects=True, timeout=20.0)
         try:
             for page_num in range(self._max_pages):
                 if url is None or (max_items is not None and yielded >= max_items):

@@ -24,7 +24,9 @@ class Extractor(Protocol):
         """Return True if this extractor can handle the given listing URL."""
         ...
 
-    def iter_video_urls(self, listing_url: str, *, max_items: int | None = None) -> Iterator[str]:
+    def iter_video_urls(
+        self, listing_url: str, *, max_items: int | None = None, proxy: str | None = None
+    ) -> Iterator[str]:
         """Paginate the listing starting at listing_url, yielding video page URLs.
 
         Stops early once max_items have been yielded, if given.

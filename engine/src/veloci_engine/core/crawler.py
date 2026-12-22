@@ -17,10 +17,10 @@ class UnsupportedSiteError(Exception):
         self.url = url
 
 
-def crawl_listing(listing_url: str, *, max_items: int | None = None) -> Iterator[str]:
+def crawl_listing(listing_url: str, *, proxy: str | None = None) -> Iterator[str]:
     """Yield video page URLs discovered from a listing/category/tag URL."""
     extractor = find_extractor(listing_url)
     if extractor is None:
         raise UnsupportedSiteError(listing_url)
 
-    yield from extractor.iter_video_urls(listing_url, max_items=max_items)
+    yield from extractor.iter_video_urls(listing_url, proxy=proxy)

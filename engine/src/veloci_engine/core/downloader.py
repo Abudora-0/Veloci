@@ -1,156 +1,107 @@
-"""yt-dlp subprocess-based downloader with bounded concurrency.
+"""Download one url: resolve it, pick the quality, transfer, optionally convert.
 
-Runs yt-dlp as a subprocess per video (process isolation + yt-dlp's own
-concurrent-fragment downloading) rather than embedding it as a library, so
-a crashed download can't take down the engine and yt-dlp can be upgraded
-independently. Progress is read from a custom --progress-template so the
-caller gets structured events without touching yt-dlp's internal API.
+Plain files go through the multi-connection downloader (segmented.py).
+Streams (HLS/DASH) and separate video+audio go through a yt-dlp subprocess,
+which also merges them.
 """
 
 from __future__ import annotations
 
 import asyncio
+import functools
+import glob
+import hashlib
+import json
 import re
-import sys
-from dataclasses import dataclass
+import shutil
+import tempfile
+import threading
+from collections import deque
+from concurrent.futures import Executor
+from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Awaitable, Callable
+from typing import Callable
 
+import httpx
+
+from veloci_engine.core import net, resolver, segmented
+from veloci_engine.core.hints import NONE as NO_HINTS
+from veloci_engine.core.hints import Hints
 from veloci_engine.core.interpreter import subprocess_env, yt_dlp_command
-from veloci_engine.core.page_meta import fetch_page_meta
+from veloci_engine.core.net import Network
+from veloci_engine.core.process import NO_WINDOW_KWARGS, kill_process_tree
 
-# Same root cause as the Rust side's CREATE_NO_WINDOW on the engine process
-# itself (see engine.rs): spawning a console-subsystem exe (yt-dlp/ffmpeg/
-# ffprobe, all python.exe or *.exe underneath) with no flag lets Windows
-# allocate and flash a brand new console window for it. subprocess.
-# CREATE_NO_WINDOW passed as creationflags suppresses that -- harmless
-# no-op on non-Windows since it's only ever added to the kwargs there.
-_NO_WINDOW_KWARGS: dict = {"creationflags": 0x0800_0000} if sys.platform == "win32" else {}
-
-# yt-dlp's %(progress._percent_str)s and friends are fixed-width, left-padded
-# with spaces for terminal alignment (e.g. "  0.1%", not "0.1%") -- a
-# single-space-separated regex silently fails to match as soon as a field's
-# own padding adds extra whitespace, which drops every progress event with no
-# error. "|" can't appear inside any of these values, so split on that
-# instead of relying on whitespace as the field separator.
+# "|" can't appear in any of yt-dlp's progress fields, unlike spaces.
 _PROGRESS_PREFIX = "VELOCI_PROGRESS|"
-_FILEPATH_RE = re.compile(r"^VELOCI_FILEPATH (?P<path>.+)$")
+_FILEPATH_PREFIX = "VELOCI_FILEPATH "
 
-# If a yt-dlp subprocess produces zero output for this long, treat it as
-# stalled and kill it rather than let it block a worker slot forever. Some
-# connections (rate-limited/half-open CDN sockets) never error out on their
-# own -- yt-dlp just sits there with no bytes flowing and no progress line
-# printed -- which previously meant a handful of stuck videos in a batch
-# quietly ate the whole concurrency budget and the rest of the queue stopped
-# making visible progress. Generous enough that a real, alive-but-slow
-# transfer (which still prints a progress line periodically) never trips it.
+# A yt-dlp that prints nothing for this long is stuck on a dead connection.
 _STALL_TIMEOUT_SECONDS = 90.0
-
-# yt-dlp format selectors. "<=?" (vs plain "<=") also matches formats with an
-# unknown height rather than excluding them -- most of these sites serve a
-# single direct .mp4/.webm with no real quality ladder, so their one format
-# usually has no reported height at all; without the "?" a quality filter
-# would just reject every format and the download would fail outright. The
-# "/best" fallback covers sites that genuinely have no format under the cap.
-_QUALITY_FORMAT_SELECTORS: dict[str, str | None] = {
-    "best": None,
-    "1080p": "best[height<=?1080]/best",
-    "720p": "best[height<=?720]/best",
-    "480p": "best[height<=?480]/best",
-    "360p": "best[height<=?360]/best",
-    "worst": "worst",
-}
-
-# The format selector above is a no-op on sites that only ever expose one
-# fixed-quality direct file with no reported height at all (confirmed via
-# `yt-dlp -F` against a couple of the supported sites: exactly one "unknown
-# resolution" format per video) -- there's nothing lower to select. For those, the only
-# way "480p" etc. actually shrinks the file is re-encoding it locally after
-# download. "worst" has no fixed target height (it just means "whatever
-# yt-dlp picked as smallest," which may still be the only format), so it's
-# left out here and never triggers a re-encode.
-_QUALITY_TARGET_HEIGHTS: dict[str, int | None] = {
-    "best": None,
-    "1080p": 1080,
-    "720p": 720,
-    "480p": 480,
-    "360p": 360,
-    "worst": None,
-}
-
-ProgressCallback = Callable[[str, dict], "Awaitable[None] | None"]
-
-# Some sites' own "DOWNLOAD" buttons on the post page link directly to a
-# real per-quality CDN file that yt-dlp's generic <video>/<source> scraper
-# never discovers (see page_meta.py) -- confirmed on one supported site,
-# where yt-dlp instead finds an unrelated single-fixed-quality mirror. When the
-# requested quality has a matching direct link, using it outright skips the
-# multi-minute local ffmpeg re-encode entirely (exact file, no transcode).
-def _pick_direct_quality_url(quality: str, quality_links: dict[int, str]) -> str | None:
-    if not quality_links:
-        return None
-    if quality == "best":
-        return quality_links[max(quality_links)]
-    if quality == "worst":
-        return quality_links[min(quality_links)]
-    target = _QUALITY_TARGET_HEIGHTS.get(quality)
-    if target is None:
-        return None
-    # Largest available at or below the requested tier (a real 480p file
-    # beats re-encoding a "best" download down to 480p); if the page only
-    # offers higher tiers than requested, fall back to its smallest -- still
-    # no re-encode, just not quite as small as asked for.
-    at_or_below = [h for h in quality_links if h <= target]
-    return quality_links[max(at_or_below)] if at_or_below else quality_links[min(quality_links)]
-
-
-# Windows reserves these in filenames; a direct-link download builds its own
-# filename from the (already-known) title since there's no page for yt-dlp
-# to derive one from -- see the direct-link branch in download_one().
-_UNSAFE_FILENAME_CHARS = re.compile(r'[<>:"/\\|?*]')
-
-# Safety nets against a hung ffprobe/ffmpeg (e.g. a corrupt or partially
-# written file that makes either one sit forever instead of erroring out) --
-# same "never block a worker slot forever" reasoning as the yt-dlp stall
-# watchdog above. ffprobe should return almost instantly; ffmpeg's cap is
-# generous since a real re-encode can legitimately take minutes.
 _FFPROBE_TIMEOUT_SECONDS = 20.0
 _FFMPEG_TIMEOUT_SECONDS = 1200.0
 
+_UNSAFE_FILENAME_CHARS = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
 
-async def _probe_height(filepath: Path) -> int | None:
-    try:
-        process = await asyncio.create_subprocess_exec(
-            "ffprobe", "-v", "error", "-select_streams", "v:0",
-            "-show_entries", "stream=height", "-of", "csv=p=0", str(filepath),
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.DEVNULL,
-            **_NO_WINDOW_KWARGS,
-        )
-    except OSError:
-        return None
-    try:
-        stdout_bytes, _ = await asyncio.wait_for(process.communicate(), timeout=_FFPROBE_TIMEOUT_SECONDS)
-    except asyncio.TimeoutError:
-        process.kill()
-        return None
-    if process.returncode != 0:
-        return None
-    try:
-        return int(stdout_bytes.decode().strip().splitlines()[0])
-    except (ValueError, IndexError):
-        return None
+ProgressCallback = Callable[[str, dict], None]
+ProcessCallback = Callable[[asyncio.subprocess.Process], None]
 
 
-# Tried in order; the first that actually works on this machine's hardware
-# wins. A GPU encoder finishes in roughly a tenth of the time libx264 takes
-# at the same settings, but which (if any) is present varies per machine --
-# confirmed live on this dev box: h264_nvenc and h264_amf both fail instantly
-# (no compatible GPU), h264_qsv (Intel Quick Sync) actually works. A failed
-# hardware attempt errors out near-instantly (no compatible device), so
-# trying each one costs nothing on machines that don't have it -- last
-# resort is libx264 software encoding, "veryfast" rather than the old "fast"
-# for a real speed win on machines with no hardware encoder at all.
+@dataclass
+class Options:
+    quality: str = "best"
+    connections: int = 8
+    rate_limit: float | None = None  # MB/s per download
+    convert: bool = False  # re-encode when the site has nothing small enough
+    network: Network = field(default_factory=Network)
+    hints: Hints = NO_HINTS
+
+
+@dataclass
+class DownloadResult:
+    success: bool
+    dest_path: str | None = None
+    error: str | None = None
+
+
+def ffmpeg_available() -> bool:
+    return shutil.which("ffmpeg") is not None and shutil.which("ffprobe") is not None
+
+
+def _safe_name(text: str, limit: int) -> str:
+    return _UNSAFE_FILENAME_CHARS.sub("_", text)[:limit].strip(" .") or "video"
+
+
+def _target_path(dest_dir: Path, media: resolver.Media, choice: resolver.Choice, quality: str) -> Path:
+    tag = hashlib.sha1(media.url.encode()).hexdigest()[:8]
+    if media.kind == resolver.FILE:
+        name = _safe_name(media.title or "download", 150)
+        target = dest_dir / name
+        size = choice.video.filesize
+        # Never overwrite a different file that happens to share the name.
+        if target.exists() and target.stat().st_size != size:
+            target = target.with_name(f"{target.stem} [{tag}]{target.suffix}")
+        return target
+    # The url tag keeps two videos with the same title apart.
+    if quality == resolver.AUDIO:
+        height = "audio "
+    else:
+        height = f"{choice.video.height}p " if choice.video.height else ""
+    ext = "mp4" if choice.audio else choice.video.ext
+    return dest_dir / f"{_safe_name(media.title or 'video', 110)} [{height}{tag}].{ext}"
+
+
+def remove_partial_files(target: Path) -> None:
+    """Delete what an unfinished download of target left behind."""
+    ext = re.escape(target.suffix.lstrip("."))
+    # ours: name.ext.part[.json]; yt-dlp: name.ext.ytdl, name.f137.mp4[.part]
+    leftover = re.compile(rf"(?:{ext}(?:\.part.*|\.ytdl)|f[\w-]+\.\w+(?:\.part.*|\.ytdl)?)")
+    prefix = f"{target.stem}."
+    for path in target.parent.glob(f"{glob.escape(target.stem)}.*"):
+        if leftover.fullmatch(path.name.removeprefix(prefix)):
+            path.unlink(missing_ok=True)
+
+
+# Tried in order; a hardware encoder that isn't there fails almost instantly.
 _ENCODER_ATTEMPTS: list[list[str]] = [
     ["-c:v", "h264_nvenc", "-preset", "p4", "-cq", "23"],
     ["-c:v", "h264_qsv", "-preset", "medium", "-global_quality", "23"],
@@ -159,238 +110,336 @@ _ENCODER_ATTEMPTS: list[list[str]] = [
 ]
 
 
-async def _try_encode(filepath: Path, tmp_path: Path, target_height: int, encoder_args: list[str]) -> bool:
+async def _probe_height(filepath: Path) -> int | None:
     try:
         process = await asyncio.create_subprocess_exec(
-            "ffmpeg", "-y", "-i", str(filepath),
-            "-vf", f"scale=-2:{target_height}",
+            "ffprobe", "-v", "error", "-select_streams", "v:0",
+            "-show_entries", "stream=height", "-of", "csv=p=0", str(filepath),
+            stdin=asyncio.subprocess.DEVNULL,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.DEVNULL,
+            **NO_WINDOW_KWARGS,
+        )
+    except OSError:
+        return None
+    try:
+        stdout, _ = await asyncio.wait_for(process.communicate(), timeout=_FFPROBE_TIMEOUT_SECONDS)
+        return int(stdout.decode().strip().splitlines()[0])
+    except asyncio.TimeoutError:
+        kill_process_tree(process)
+        await process.wait()
+        return None
+    except (ValueError, IndexError):
+        return None
+
+
+async def _try_encode(
+    filepath: Path, tmp_path: Path, height: int, encoder_args: list[str], on_process_started: ProcessCallback | None
+) -> bool:
+    try:
+        process = await asyncio.create_subprocess_exec(
+            # -nostdin: otherwise ffmpeg reads the engine's inherited command pipe.
+            "ffmpeg", "-nostdin", "-y", "-i", str(filepath),
+            "-vf", f"scale=-2:{height}",
             *encoder_args,
             "-c:a", "aac", "-b:a", "128k",
             str(tmp_path),
+            stdin=asyncio.subprocess.DEVNULL,
             stdout=asyncio.subprocess.DEVNULL,
             stderr=asyncio.subprocess.DEVNULL,
-            **_NO_WINDOW_KWARGS,
+            **NO_WINDOW_KWARGS,
         )
-        try:
-            await asyncio.wait_for(process.wait(), timeout=_FFMPEG_TIMEOUT_SECONDS)
-        except asyncio.TimeoutError:
-            process.kill()
-            return False
     except OSError:
+        return False
+    if on_process_started is not None:
+        on_process_started(process)
+    try:
+        await asyncio.wait_for(process.wait(), timeout=_FFMPEG_TIMEOUT_SECONDS)
+    except asyncio.TimeoutError:
+        kill_process_tree(process)
+        await process.wait()
         return False
     return process.returncode == 0 and tmp_path.exists()
 
 
-async def _downscale_if_needed(filepath: Path, target_height: int) -> Path:
-    """Re-encode filepath down to target_height if the source is taller.
-
-    No-op (returns filepath unchanged) if ffmpeg/ffprobe aren't installed,
-    the probe fails, every encoder attempt fails, or the source is already
-    at or below the target -- losing the already-completed download to a
-    transcoding hiccup would be worse than just leaving it at its original
-    quality.
-    """
-    actual_height = await _probe_height(filepath)
-    if actual_height is None or actual_height <= target_height:
+async def _downscale_if_needed(
+    filepath: Path, height: int, on_process_started: ProcessCallback | None, stop: threading.Event
+) -> Path:
+    """Re-encode down to height if the source is taller. Any failure keeps the
+    original: a finished download is worth more than a smaller one."""
+    actual = await _probe_height(filepath)
+    if actual is None or actual <= height:
         return filepath
 
-    tmp_path = filepath.with_name(f"{filepath.stem}.tmp{target_height}p.mp4")
+    tmp_path = filepath.with_name(f"{filepath.stem}.tmp{height}p.mp4")
     for encoder_args in _ENCODER_ATTEMPTS:
-        if await _try_encode(filepath, tmp_path, target_height, encoder_args):
+        if stop.is_set():
+            return filepath
+        encoded = await _try_encode(filepath, tmp_path, height, encoder_args, on_process_started)
+        if encoded and not stop.is_set():
             break
         tmp_path.unlink(missing_ok=True)
     else:
         return filepath
 
-    final_path = filepath.with_suffix(".mp4")
+    # A distinct name, so a later download of the original can't collide.
+    final_path = filepath.with_name(f"{filepath.stem} [converted {height}p].mp4")
+    tmp_path.replace(final_path)
     filepath.unlink()
-    tmp_path.rename(final_path)
     return final_path
 
 
-@dataclass
-class DownloadResult:
-    url: str
-    success: bool
-    dest_path: str | None = None
-    error: str | None = None
+async def _keep_only_sound(filepath: Path, on_process_started: ProcessCallback | None) -> Path:
+    """For sites with no separate audio: take it out of the video as it is."""
+    if await _probe_height(filepath) is None:
+        return filepath
+    audio_path = filepath.with_suffix(".m4a")
+    for codec in (["copy"], ["aac", "-b:a", "192k"]):
+        process = await asyncio.create_subprocess_exec(
+            "ffmpeg", "-nostdin", "-y", "-i", str(filepath), "-vn", "-c:a", *codec, str(audio_path),
+            stdin=asyncio.subprocess.DEVNULL,
+            stdout=asyncio.subprocess.DEVNULL,
+            stderr=asyncio.subprocess.DEVNULL,
+            **NO_WINDOW_KWARGS,
+        )
+        if on_process_started is not None:
+            on_process_started(process)
+        if await process.wait() == 0:
+            filepath.unlink()
+            return audio_path
+    audio_path.unlink(missing_ok=True)
+    raise RuntimeError("no sound could be taken from this video")
 
 
 async def _run_yt_dlp(
-    args: list[str],
-    *,
-    report_url: str,
-    on_progress: ProgressCallback | None,
-    on_process_started: Callable[[asyncio.subprocess.Process], None] | None,
-) -> tuple[bool, str | None, str | None]:
-    """Spawn yt-dlp with the given args, stream progress, and return
-    (success, filepath, error). Shared by both the generic-extraction path
-    and the direct-quality-link fast path below -- only the args differ."""
+    args: list[str], *, on_progress: Callable[[dict], None], on_process_started: ProcessCallback | None
+) -> str | None:
+    """Run yt-dlp, streaming progress. Returns the final path; raises on failure."""
     process = await asyncio.create_subprocess_exec(
         *args,
+        stdin=asyncio.subprocess.DEVNULL,
         stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.PIPE,
+        # Merged so a chatty stderr can't fill its pipe and stall the download.
+        stderr=asyncio.subprocess.STDOUT,
+        limit=1024 * 1024,
         env=subprocess_env(),
-        **_NO_WINDOW_KWARGS,
+        **NO_WINDOW_KWARGS,
     )
     if on_process_started is not None:
         on_process_started(process)
 
     filepath: str | None = None
-    stalled = False
+    output_tail: deque[str] = deque(maxlen=40)
     assert process.stdout is not None
     while True:
         try:
             raw_line = await asyncio.wait_for(process.stdout.readline(), timeout=_STALL_TIMEOUT_SECONDS)
         except asyncio.TimeoutError:
-            stalled = True
-            process.kill()
-            break
+            kill_process_tree(process)
+            await process.wait()
+            raise RuntimeError(f"download stalled: no response for {int(_STALL_TIMEOUT_SECONDS)}s") from None
         if not raw_line:
             break
         line = raw_line.decode(errors="replace").strip()
 
         if line.startswith(_PROGRESS_PREFIX):
             fields = line[len(_PROGRESS_PREFIX):].split("|")
-            if len(fields) == 5 and on_progress is not None:
+            if len(fields) == 5:
                 percent, speed, eta, downloaded, total = (f.strip() for f in fields)
-                maybe_awaitable = on_progress(
-                    report_url,
-                    {"percent": percent, "speed": speed, "eta": eta, "downloaded": downloaded, "total": total},
+                on_progress(
+                    {"percent": percent, "speed": speed, "eta": eta, "downloaded": downloaded, "total": total}
                 )
-                if maybe_awaitable is not None:
-                    await maybe_awaitable
-            continue
+        elif line.startswith(_FILEPATH_PREFIX):
+            filepath = line[len(_FILEPATH_PREFIX):]
+        elif line:
+            output_tail.append(line)
 
-        filepath_match = _FILEPATH_RE.match(line)
-        if filepath_match:
-            filepath = filepath_match.group("path")
+    if await process.wait() != 0:
+        errors = [line for line in output_tail if line.startswith("ERROR:")]
+        raise RuntimeError("\n".join(errors or output_tail)[-2000:])
+    return filepath
 
-    stderr_bytes = await process.stderr.read() if process.stderr else b""
-    returncode = await process.wait()
 
-    if stalled:
-        return False, None, f"download stalled: no response for {int(_STALL_TIMEOUT_SECONDS)}s, connection appears dead"
-    if returncode != 0:
-        return False, None, stderr_bytes.decode(errors="replace")[-2000:]
-    return True, filepath, None
+async def _first_that_works(run, args: list[str], attempts: list[list[str]], stop: threading.Event) -> str | None:
+    """Try each way in turn; a partial file carries over to the next."""
+    failure: RuntimeError | None = None
+    for attempt in attempts:
+        try:
+            return await run([*args, *attempt])
+        except RuntimeError as exc:
+            if stop.is_set():
+                raise
+            # The first real reason is the useful one, not the last fallback's.
+            failure = failure or exc
+    raise failure
+
+
+async def _download_with_yt_dlp(
+    media: resolver.Media,
+    choice: resolver.Choice,
+    target: Path,
+    options: Options,
+    proxy: str | None,
+    stop: threading.Event,
+    on_progress: Callable[[dict], None],
+    on_process_started: ProcessCallback | None,
+) -> Path:
+    args = [
+        *yt_dlp_command(),
+        "--progress",
+        "--newline",
+        "--socket-timeout", "30",
+        "--retries", "10",
+        "--fragment-retries", "10",
+        "--retry-sleep", "exp=1:20",
+        "--concurrent-fragments", str(options.connections),
+        "--progress-template",
+        "download:VELOCI_PROGRESS|%(progress._percent_str)s|%(progress._speed_str)s"
+        "|%(progress._eta_str)s|%(progress._downloaded_bytes_str)s|%(progress._total_bytes_str)s",
+        "--print", f"after_move:{_FILEPATH_PREFIX}%(filepath)s",
+        "--merge-output-format", "mp4",
+        # -P is taken literally; the name is a template, so "%" is doubled.
+        "-P", str(target.parent),
+        "-o", f"{target.stem.replace('%', '%%')}.%(ext)s",
+        *net.yt_dlp_proxy_args(proxy),
+    ]
+    if options.rate_limit:
+        args += ["--limit-rate", f"{options.rate_limit}M"]
+
+    run = functools.partial(_run_yt_dlp, on_progress=on_progress, on_process_started=on_process_started)
+    with tempfile.TemporaryDirectory() as tmp:
+        args += options.hints.yt_dlp_args(Path(tmp))
+        if media.info is None:
+            filepath = await run([*args, "--referer", media.url, "--", choice.video.url])
+        else:
+            # Sort by resolution instead of forcing format ids: yt-dlp knows which
+            # of a site's formats actually download.
+            height = resolver.target_height(options.quality)
+            if options.quality == resolver.AUDIO:
+                args += ["-f", "ba[ext=m4a]/ba/b"]
+            elif options.quality == "worst":
+                args += ["-S", "+res,+size"]
+            elif height:
+                args += ["-S", f"res:{height}"]
+            if media.source:
+                args += ["--referer", media.url]
+            # Reusing the extraction means a proxy used to open the site isn't
+            # needed again for the files.
+            info_path = Path(tmp) / "info.json"
+            info_path.write_text(json.dumps(media.info), encoding="utf-8")
+            fresh = ["--no-playlist", "--", media.source or media.url]
+            attempts = [["--load-info-json", str(info_path)], fresh, ["--impersonate", "chrome", *fresh]]
+            filepath = await _first_that_works(run, args, attempts, stop)
+
+    result = Path(filepath) if filepath else target
+    if not result.exists():
+        raise RuntimeError("yt-dlp finished without writing a file")
+    return result
+
+
+async def _transfer(
+    media: resolver.Media,
+    choice: resolver.Choice,
+    target: Path,
+    options: Options,
+    proxy: str | None,
+    executor: Executor | None,
+    stop: threading.Event,
+    on_progress: Callable[[dict], None],
+    on_process_started: ProcessCallback | None,
+) -> Path:
+    # A site's audio track is best left to yt-dlp, which knows how it is served.
+    if not choice.direct or (options.quality == resolver.AUDIO and media.info):
+        return await _download_with_yt_dlp(
+            media, choice, target, options, proxy, stop, on_progress, on_process_started
+        )
+
+    loop = asyncio.get_running_loop()
+    rate = options.rate_limit * 1024 * 1024 if options.rate_limit else None
+    fetch = loop.run_in_executor(
+        executor,
+        lambda: segmented.download(
+            choice.video.url,
+            target,
+            headers=choice.video.headers,
+            cookies=options.hints.jar(),
+            proxy=proxy,
+            connections=options.connections,
+            rate_limit=rate,
+            stop=stop,
+            on_progress=lambda fields: loop.call_soon_threadsafe(on_progress, fields),
+        ),
+    )
+    try:
+        await fetch
+    except httpx.HTTPError:
+        if media.info is None or stop.is_set():
+            raise
+        # Some hosts only serve yt-dlp's own request pattern.
+        return await _download_with_yt_dlp(
+            media, choice, target, options, proxy, stop, on_progress, on_process_started
+        )
+    return target
 
 
 async def download_one(
     url: str,
     dest_dir: Path,
+    options: Options,
     *,
-    concurrent_fragments: int = 4,
-    quality: str = "best",
-    rate_limit: str | None = None,
     title: str | None = None,
+    executor: Executor | None = None,
+    stop: threading.Event | None = None,
     on_progress: ProgressCallback | None = None,
-    on_process_started: Callable[[asyncio.subprocess.Process], None] | None = None,
+    on_process_started: ProcessCallback | None = None,
+    on_target: Callable[[Path], None] | None = None,
+    on_media: Callable[[resolver.Media, resolver.Choice], None] | None = None,
 ) -> DownloadResult:
-    dest_dir.mkdir(parents=True, exist_ok=True)
+    stop = stop or threading.Event()
 
-    # Cheap page fetch (page_meta.py) up front: if the post page has a direct
-    # per-quality download link matching what was asked for, use it and skip
-    # yt-dlp's generic extraction entirely -- no format selector, no ad/
-    # duration filter (meaningless for a single known-good direct file), and
-    # no ffmpeg re-encode afterward, since it's already the exact quality.
-    loop = asyncio.get_running_loop()
-    page_meta = await loop.run_in_executor(None, fetch_page_meta, url)
-    direct_url = _pick_direct_quality_url(quality, page_meta.quality_links)
+    def report(fields: dict) -> None:
+        if on_progress is not None and not stop.is_set():
+            on_progress(url, fields)
 
-    common_args = [
-        # In dev, invokes yt-dlp as a module of the current interpreter
-        # rather than the "yt-dlp" console-script shim on PATH: when spawned
-        # this deep (Tauri -> uv run -> this process -> subprocess), the
-        # shim's venv-detection got confused and re-exec'd itself recursively
-        # forever (observed: 3-4 nested yt-dlp.exe/python.exe layers, zero
-        # network connections, zero bytes written). In a frozen/bundled
-        # build, re-invokes this same executable instead -- see
-        # interpreter.py's yt_dlp_command() for why.
-        *yt_dlp_command(),
-        # yt-dlp silently skips the whole progress-template ("download:") hook
-        # when it doesn't think it's attached to an interactive terminal --
-        # true for our piped subprocess stdout even with --newline (which
-        # only controls *how* progress renders, not *whether* it does).
-        # Without --progress here, zero progress events ever fire; the video
-        # still downloads fine, so this is easy to miss.
-        "--progress",
-        "--newline",
-        "--no-part",
-        # Caps how long yt-dlp's own HTTP client will sit on a single dead/
-        # half-open socket before giving up on that attempt and retrying --
-        # without this, a connection that accepted the request but never
-        # sends a byte back can hang far longer than our own stall watchdog
-        # would like, needlessly eating into that budget on every retry.
-        "--socket-timeout", "30",
-        "--concurrent-fragments", str(concurrent_fragments),
-        "--progress-template",
-        "download:VELOCI_PROGRESS|%(progress._percent_str)s|%(progress._speed_str)s"
-        "|%(progress._eta_str)s|%(progress._downloaded_bytes_str)s|%(progress._total_bytes_str)s",
-        "--print", "after_move:VELOCI_FILEPATH %(filepath)s",
-    ]
-    if rate_limit:
-        # yt-dlp's own bytes-per-second cap, e.g. "2M" or "500K". Applied per
-        # download (so N parallel downloads can total N * limit) -- the UI
-        # labels it accordingly.
-        common_args += ["--limit-rate", rate_limit]
-
-    if direct_url is not None:
-        # A direct CDN file, not a page to extract from: no --no-playlist/
-        # --match-filter (nothing to filter, there's exactly one file), no
-        # -f selector (it's already the exact quality). Filename is built
-        # from the already-known title since there's no page for yt-dlp to
-        # derive %(title)s from -- an untitled ".../play_480p.mp4" url would
-        # otherwise name the file after the CDN path instead of the video.
-        safe_title = _UNSAFE_FILENAME_CHARS.sub("_", title).strip()[:200] if title else None
-        name_template = f"{safe_title} [{quality}]" if safe_title else "%(title).200B [%(id)s]"
-        args = [
-            *common_args,
-            "-o", str(dest_dir / f"{name_template}.%(ext)s"),
-            direct_url,
-        ]
-        success, filepath, error = await _run_yt_dlp(
-            args, report_url=url, on_progress=on_progress, on_process_started=on_process_started
+    try:
+        dest_dir.mkdir(parents=True, exist_ok=True)
+        media = await resolver.resolve(
+            url, proxy=options.network.page_proxy, on_process_started=on_process_started, hints=options.hints
         )
-        if not success:
-            return DownloadResult(url=url, success=False, error=error)
-        return DownloadResult(url=url, success=True, dest_path=filepath)
+        if stop.is_set():
+            return DownloadResult(success=False)
+        if title and media.title is None:
+            media.title = title
+        choice = resolver.choose(media, options.quality)
+        target = _target_path(dest_dir, media, choice, options.quality)
+        if on_target is not None:
+            on_target(target)
+        if on_media is not None:
+            on_media(media, choice)
 
-    format_selector = _QUALITY_FORMAT_SELECTORS.get(quality)
-    args = [
-        *common_args,
-        # Some pages resolve as a multi-entry playlist (e.g. a WordPress post
-        # embedding a whole gallery), so cap each queued item at one video.
-        "--no-playlist",
-        # Some listing/video pages also embed a few seconds of muted preview
-        # clips for other/related videos alongside the real one; yt-dlp's
-        # generic extractor picks those up too, so drop anything under 20s
-        # (confirmed against a real page on one supported site: main video
-        # was 153s, incidental previews were 4-5.6s). ">?" lets
-        # unknown-duration entries through instead of dropping them.
-        #
-        # Same generic extractor also picks up in-page ad banners as their
-        # own playlist entries when a post embeds multiple <video> tags
-        # (confirmed on that same site: every post page also serves 4 ad
-        # clips this way alongside the real video). All four sampled ads
-        # were either named with "banner" or were GIF-loop ads re-encoded
-        # to ".gif.mp4" for autoplay -- a pattern real content never
-        # matches -- so exclude both regardless of duration.
-        "--match-filter", "duration >? 20 & url !~= '(?i)(banner|\\.gif\\.mp4)'",
-        "-o", str(dest_dir / "%(title).200B [%(id)s].%(ext)s"),
-    ]
-    if format_selector is not None:
-        args += ["-f", format_selector]
-    args.append(url)
+        if target.exists() and media.kind == resolver.VIDEO:
+            path = target
+        else:
+            args = (media, choice, target, options)
+            hooks = (executor, stop, report, on_process_started)
+            try:
+                path = await _transfer(*args, options.network.media_proxy, *hooks)
+            except (RuntimeError, httpx.HTTPError):
+                # "pages" mode: some sites block the files too, or tie the link
+                # to the address that asked for it.
+                fallback = options.network.page_proxy
+                if stop.is_set() or not fallback or options.network.media_proxy:
+                    raise
+                path = await _transfer(*args, fallback, *hooks)
 
-    success, filepath, error = await _run_yt_dlp(
-        args, report_url=url, on_progress=on_progress, on_process_started=on_process_started
-    )
-    if not success:
-        return DownloadResult(url=url, success=False, error=error)
-
-    target_height = _QUALITY_TARGET_HEIGHTS.get(quality)
-    if target_height is not None and filepath is not None:
-        filepath = str(await _downscale_if_needed(Path(filepath), target_height))
-
-    return DownloadResult(url=url, success=True, dest_path=filepath)
+        if options.quality == resolver.AUDIO and media.kind == resolver.VIDEO and not stop.is_set():
+            path = await _keep_only_sound(path, on_process_started)
+        height = resolver.target_height(options.quality)
+        is_video = path.suffix.lower() in (".mp4", ".webm", ".m4v", ".mov", ".mkv")
+        if options.convert and height and is_video and not stop.is_set():
+            path = await _downscale_if_needed(path, height, on_process_started, stop)
+        return DownloadResult(success=True, dest_path=str(path))
+    except segmented.Stopped:
+        return DownloadResult(success=False)
+    except (resolver.ResolveError, RuntimeError, httpx.HTTPError, httpx.InvalidURL, OSError) as exc:
+        return DownloadResult(success=False, error=f"{type(exc).__name__}: {exc}")

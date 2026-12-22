@@ -24,7 +24,7 @@ from __future__ import annotations
 
 from selectolax.parser import HTMLParser, Node
 
-from veloci_engine.extractors.common import GenericListingExtractor
+from veloci_engine.extractors.common import GenericListingExtractor, shallow_path_pattern
 
 _LATEST_BLOCK_MARKER = "latest"
 
@@ -44,23 +44,11 @@ def _latest_block_anchors(tree: HTMLParser) -> list[Node] | None:
     # whole page rather than yielding nothing.
     return None
 
-_EXCLUDED_PREFIXES = (
-    "/category/",
-    "/tag/",
-    "/tags/",
-    "/page/",
-    "/author/",
-    "/wp-",
-    "/feed",
-    "/search",
-    "/advanced-search",
-    "/model/",
-    "/models/",
+_EXCLUDED = (
+    "category", "tag", "tags", "page", "author", "feed", "search", "advanced-search", "model", "models",
 )
 
-# Any single root-level path segment not starting with a known non-video
-# prefix. [^/]+ (not a fixed charset) so percent-encoded/unicode slugs match.
-VIDEO_URL_PATTERN = r"^/(?!" + "|".join(p.lstrip("/") for p in _EXCLUDED_PREFIXES) + r")[^/]+/?$"
+VIDEO_URL_PATTERN = shallow_path_pattern(_EXCLUDED)
 
 EXTRACTOR = GenericListingExtractor(
     name="category_listing",

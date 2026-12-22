@@ -20,40 +20,37 @@ would need its own dedicated extractor.
 
 from __future__ import annotations
 
-from veloci_engine.extractors.common import GenericListingExtractor
+from veloci_engine.extractors.common import GenericListingExtractor, shallow_path_pattern
 
-_EXCLUDED_PREFIXES = (
-    "/category/",
-    "/tag/",
-    "/tags/",
-    "/page/",
-    "/author/",
-    "/model/",
-    "/models/",
-    "/wp-",
-    "/feed",
-    "/search",
-    "/advanced-search",
-    "/login",
-    "/signin",
-    "/signup",
-    "/register",
-    "/cart",
-    "/checkout",
-    "/account",
-    "/about",
-    "/contact",
-    "/privacy",
-    "/terms",
-    "/faq",
-    "/sitemap",
-    "/rss",
+# Matched as whole path segments, so "/cart/" is skipped but "/cartoon-x/" isn't.
+_EXCLUDED_SEGMENTS = (
+    "category",
+    "tag",
+    "tags",
+    "page",
+    "author",
+    "model",
+    "models",
+    "feed",
+    "search",
+    "advanced-search",
+    "login",
+    "signin",
+    "signup",
+    "register",
+    "cart",
+    "checkout",
+    "account",
+    "about",
+    "contact",
+    "privacy",
+    "terms",
+    "faq",
+    "sitemap",
+    "rss",
 )
 
-# Same shape as the tuned extractors: any single shallow path segment not
-# starting with a known non-content prefix. Left loose (no charset
-# restriction) so percent-encoded/unicode slugs still match.
-VIDEO_URL_PATTERN = r"^/(?!" + "|".join(p.lstrip("/") for p in _EXCLUDED_PREFIXES) + r")[^/]+/?$"
+VIDEO_URL_PATTERN = shallow_path_pattern(_EXCLUDED_SEGMENTS)
 
 EXTRACTOR = GenericListingExtractor(
     name="fallback",

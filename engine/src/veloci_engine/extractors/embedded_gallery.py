@@ -27,23 +27,12 @@ separate extractor.
 
 from __future__ import annotations
 
-from veloci_engine.extractors.common import GenericListingExtractor
+from veloci_engine.extractors.common import GenericListingExtractor, shallow_path_pattern
 
-_EXCLUDED_PREFIXES = (
-    "/category/",
-    "/tag/",
-    "/tags/",
-    "/page/",
-    "/author/",
-    "/wp-",
-    "/feed",
-    "/search",
-)
+_EXCLUDED = ("category", "tag", "tags", "page", "author", "feed", "search")
 
-VIDEO_URL_PATTERN = (
-    r"^/(?!" + "|".join(p.lstrip("/") for p in _EXCLUDED_PREFIXES) + r")"
-    r"(?!.*-menu/?$)[^/]+/?$"
-)
+# Also skips the "-menu" section links.
+VIDEO_URL_PATTERN = r"^(?!.*-menu/?$)" + shallow_path_pattern(_EXCLUDED).removeprefix("^")
 
 EXTRACTOR = GenericListingExtractor(
     name="embedded_gallery",
