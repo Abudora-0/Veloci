@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <title>New download</title>
+    <link rel="stylesheet" href="ui.css" />
+  </head>
+  <body class="ask">
+    <div class="file">
+      <span id="kind" class="kind"></span>
+      <div>
+        <h1 id="name"></h1>
+        <p id="facts" class="muted"></p>
+      </div>
+    </div>
+    <p id="error" class="error" role="alert" hidden></p>
+    <label class="check" id="never-row">
+      <input type="checkbox" id="never" />
+      <span>Don't ask again for <b id="type"></b> files</span>
+    </label>
+    <div class="row actions">
+      <button type="button" data-choice="browser">Keep in browser</button>
+      <span class="grow"></span>
+      <button type="button" data-choice="later">Download later</button>
+      <button type="button" data-choice="start" class="primary" autofocus>Download</button>
+    </div>
+    <button type="button" data-choice="options" class="link">Choose the folder in Veloci…</button>
+    <script type="module" src="ask.js"></script>
+  </body>
+</html>

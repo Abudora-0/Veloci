@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <title>Veloci settings</title>
+    <link rel="stylesheet" href="ui.css" />
+  </head>
+  <body class="page">
+    <header>
+      <svg class="brand" viewBox="0 0 418 100" role="img" aria-label="Veloci">
+      <rect width="100" height="100" rx="22" />
+      <path class="claw" transform="translate(13 12.6) scale(.75)" d="M10 16 46 6c30 4 46 30 38 56-6 18-22 29-46 34 16-16 23-30 19-44-5-15-22-20-47-11z" />
+      <path transform="translate(122 10.6) scale(.98)" d="M68.2 8.6 42.6 78.4H25.6L0 8.6H15L34.2 64.1L53.3 8.6ZM126.9 54.9H86.4Q86.9 60.9 90.6 64.3Q94.3 67.7 99.7 67.7Q107.5 67.7 110.8 61H125.9Q123.5 69 116.7 74.2Q109.9 79.3 100 79.3Q92 79.3 85.7 75.8Q79.3 72.2 75.8 65.7Q72.2 59.2 72.2 50.7Q72.2 42.1 75.7 35.6Q79.2 29.1 85.5 25.6Q91.8 22.1 100 22.1Q107.9 22.1 114.1 25.5Q120.4 28.9 123.8 35.2Q127.3 41.4 127.3 49.5Q127.3 52.5 126.9 54.9ZM112.8 45.5Q112.7 40.1 108.9 36.9Q105.1 33.6 99.6 33.6Q94.4 33.6 90.8 36.8Q87.3 39.9 86.5 45.5ZM150.7 4.4V78.4H136.7V4.4ZM160.2 50.7Q160.2 42.2 164 35.7Q167.7 29.2 174.2 25.7Q180.7 22.1 188.7 22.1Q196.7 22.1 203.2 25.7Q209.7 29.2 213.5 35.7Q217.2 42.2 217.2 50.7Q217.2 59.2 213.4 65.7Q209.5 72.2 202.9 75.8Q196.4 79.3 188.3 79.3Q180.3 79.3 173.9 75.8Q167.5 72.2 163.9 65.7Q160.2 59.2 160.2 50.7ZM202.8 50.7Q202.8 42.8 198.7 38.6Q194.5 34.3 188.5 34.3Q182.5 34.3 178.4 38.6Q174.4 42.8 174.4 50.7Q174.4 58.6 178.4 62.9Q182.3 67.1 188.3 67.1Q192.1 67.1 195.5 65.2Q198.8 63.4 200.8 59.7Q202.8 56 202.8 50.7ZM250.5 22.1Q260.8 22.1 267.6 27.3Q274.3 32.4 276.6 41.7H261.5Q260.3 38.1 257.5 36Q254.6 34 250.4 34Q244.4 34 240.9 38.4Q237.4 42.7 237.4 50.7Q237.4 58.6 240.9 63Q244.4 67.3 250.4 67.3Q258.9 67.3 261.5 59.7H276.6Q274.3 68.7 267.5 74Q260.7 79.3 250.5 79.3Q242.5 79.3 236.3 75.8Q230.1 72.2 226.6 65.8Q223.1 59.3 223.1 50.7Q223.1 42.1 226.6 35.7Q230.1 29.2 236.3 25.7Q242.5 22.1 250.5 22.1ZM284.6 8.2Q284.6 4.7 287.1 2.4Q289.5 0 293.2 0Q296.9 0 299.4 2.4Q301.8 4.7 301.8 8.2Q301.8 11.7 299.4 14.1Q296.9 16.4 293.2 16.4Q289.5 16.4 287.1 14.1Q284.6 11.7 284.6 8.2ZM300.1 23V78.4H286.1V23Z" />
+    </svg>
+      <h1>Extension settings</h1>
+    </header>
+
+    <section class="card">
+      <h2>Browser downloads</h2>
+      <label class="check">
+        <input type="checkbox" id="capture" />
+        <span>Take over browser downloads<small>Hold Alt while clicking a link to keep that one in the browser.</small></span>
+      </label>
+      <label class="check">
+        <input type="checkbox" id="ask" />
+        <span>Ask before each download<small>Choose Veloci now, Veloci later, or the browser.</small></span>
+      </label>
+      <div class="field">
+        <label for="neverAsk">File types that skip the question</label>
+        <input id="neverAsk" type="text" spellcheck="false" placeholder="zip pdf" />
+      </div>
+      <div class="field">
+        <label for="types">File types to take over</label>
+        <textarea id="types" rows="3" spellcheck="false"></textarea>
+      </div>
+      <div class="field">
+        <label for="minSizeMB">Leave files smaller than (MB)</label>
+        <input id="minSizeMB" type="number" min="0" step="1" />
+      </div>
+      <div class="field">
+        <label for="excluded">Sites to leave alone</label>
+        <textarea id="excluded" rows="3" spellcheck="false" placeholder="example.com"></textarea>
+        <small>One per line. Subdomains are included.</small>
+      </div>
+    </section>
+
+    <section class="card">
+      <h2>Video</h2>
+      <label class="check">
+        <input type="checkbox" id="videoButton" />
+        <span>Show a download button on video players</span>
+      </label>
+      <div class="field">
+        <label for="quality">Quality</label>
+        <select id="quality">
+          <option value="">Same as in the app</option>
+          <option value="best">Best available</option>
+          <option value="2160p">2160p</option>
+          <option value="1440p">1440p</option>
+          <option value="1080p">1080p</option>
+          <option value="720p">720p</option>
+          <option value="480p">480p</option>
+          <option value="360p">360p</option>
+          <option value="worst">Smallest</option>
+          <option value="audio">Sound only</option>
+        </select>
+      </div>
+    </section>
+
+    <section class="card">
+      <h2>Sending to the app</h2>
+      <label class="check">
+        <input type="checkbox" id="startNow" />
+        <span>Start downloads straight away<small>Off: Veloci opens so you can choose the folder and quality.</small></span>
+      </label>
+      <label class="check">
+        <input type="checkbox" id="sendCookies" />
+        <span>Share this site's cookies with the app<small>Needed for downloads that require a sign-in. They stay on this PC. YouTube and Google cookies are never shared.</small></span>
+      </label>
+    </section>
+
+    <div class="row">
+      <button id="reset" type="button">Restore defaults</button>
+      <span id="saved" class="muted" role="status"></span>
+    </div>
+
+    <script type="module" src="options.js"></script>
+  </body>
+</html>

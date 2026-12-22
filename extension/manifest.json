@@ -1,0 +1,25 @@
+{
+  "manifest_version": 3,
+  "name": "Download with Veloci",
+  "version": "0.4.0",
+  "description": "Hands downloads, videos and whole pages of files to the Veloci desktop app.",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAt4lVq0FEP4yk9UiLZ3ehXCIhbDGSzhgiRgwXPSQ7B0tG3Y7+09qxWQdXljrwDSPDMEVxMPOZFemr3Nzx35j4x+4SQk4CjjyiQWWhoknNTDM0qpYhVTX35P0fBxU7G5sT704xOvG8Ljchfry39eGb/qhGy6SYxnm/2zAflbiDXuTT0J92aLYzrP7wX4k65jsgXtQKwOUfHoR3ShbEoISD2WBlUbDXsnILC/eJyYIJTXw+Nd96twSGS5sMEkZvehX7RIRFP5pi000Nz0qeQBDU85fFwU6Mmtz2P1WIfg49Rcg3uyZ6zmId7W71tzO8WEiuLaVePoFoJY9GMPpi+l7IhQIDAQAB",
+  "minimum_chrome_version": "116",
+  "permissions": ["contextMenus", "nativeMessaging", "downloads", "webRequest", "cookies", "storage"],
+  "host_permissions": ["http://*/*", "https://*/*"],
+  "background": { "service_worker": "background.js", "type": "module" },
+  "content_scripts": [
+    {
+      "matches": ["http://*/*", "https://*/*"],
+      "js": ["content.js"],
+      "all_frames": true,
+      "run_at": "document_idle"
+    }
+  ],
+  "action": { "default_title": "Veloci", "default_popup": "popup.html" },
+  "options_ui": { "page": "options.html", "open_in_tab": true },
+  "icons": {
+    "32": "icons/32x32.png",
+    "128": "icons/128x128.png"
+  }
+}
