@@ -19,7 +19,7 @@ __pycache__/
 /engine/build/
 /engine/dist/
 /engine/*.spec
-/app/src-tauri/binaries/
+/app/src-tauri/engine-dist/
 
 # Editor / OS
 .vscode/*

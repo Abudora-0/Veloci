@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "Veloci",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "identifier": "com.veloci.app",
   "build": {
     "beforeDevCommand": "npm run dev",
@@ -14,8 +14,8 @@
     "windows": [
       {
         "title": "Veloci",
-        "width": 1280,
-        "height": 800,
+        "width": 1180,
+        "height": 740,
         "minWidth": 860,
         "minHeight": 560,
         "center": true,
@@ -23,7 +23,8 @@
       }
     ],
     "security": {
-      "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' https: http: data:; connect-src 'self'"
+      "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' asset: https: http: data:; connect-src 'self' ipc: http://ipc.localhost",
+      "assetProtocol": { "enable": true, "scope": ["$HOME/.veloci/previews/*"] }
     }
   },
   "bundle": {
@@ -36,6 +37,6 @@
       "icons/icon.icns",
       "icons/icon.ico"
     ],
-    "externalBin": ["binaries/veloci-engine"]
+    "resources": { "engine-dist/veloci-engine/": "engine/", "../../extension/": "extension/" }
   }
 }

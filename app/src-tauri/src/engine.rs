@@ -82,12 +82,8 @@ mod process_tree_job {
         }
 
         // A new process spawned by a job member is, by default, automatically
-        // added to the same job -- this single assignment on the immediate
-        // child is enough to also cover the PyInstaller sidecar's own
-        // unpacked child process (see engine.rs module docs: onefile builds
-        // are a bootloader plus a second, unpacked process) and every
-        // yt-dlp subprocess spawned per download, without touching any of
-        // that spawn code.
+        // added to the same job, so this also covers every yt-dlp, ffmpeg and
+        // deno process the engine starts.
         pub fn add(&self, child: &Child) -> bool {
             unsafe { AssignProcessToJobObject(self.0, child.as_raw_handle() as HANDLE) != 0 }
         }
@@ -216,20 +212,15 @@ fn spawn_dev_engine_process() -> std::io::Result<Child> {
     command.spawn()
 }
 
-// Release builds bundle a PyInstaller-frozen, fully standalone build of the
-// same engine as a Tauri "sidecar" (see tauri.conf.json's bundle.externalBin
-// and src-tauri/binaries/) -- no Python, uv, or venv needed on the target
-// machine, unlike spawn_dev_engine_process() above which only works on this
-// exact machine (CARGO_MANIFEST_DIR is a compile-time absolute path). Tauri
-// installs sidecar binaries in the same directory as the main executable,
-// stripped of their build-time target-triple suffix.
+// Release builds ship a frozen copy of the engine (see engine/build.py) in an
+// "engine" folder beside the app, so the target machine needs no Python.
 #[cfg(not(debug_assertions))]
 fn spawn_bundled_engine_process() -> std::io::Result<Child> {
     let exe_dir = std::env::current_exe()?
         .parent()
         .expect("the running executable has no parent directory")
         .to_path_buf();
-    let sidecar = exe_dir.join(if cfg!(windows) {
+    let sidecar = exe_dir.join("engine").join(if cfg!(windows) {
         "veloci-engine.exe"
     } else {
         "veloci-engine"
@@ -266,7 +257,7 @@ fn spawn_engine_process() -> std::io::Result<Child> {
 // window having already been destroyed while a reader/writer thread was
 // still running) -- there's no logging crate wired up here, so stderr is
 // the best available trail for a future "events stopped arriving" report.
-fn emit_or_log(app: &AppHandle, event: &str, payload: impl serde::Serialize + Clone) {
+pub(crate) fn emit_or_log(app: &AppHandle, event: &str, payload: impl serde::Serialize + Clone) {
     if let Err(err) = app.emit(event, payload) {
         eprintln!("failed to emit \"{event}\": {err}");
     }
@@ -359,15 +350,19 @@ pub fn start(app: &AppHandle) {
     // engine-log events instead of silently discarding them.
     let stderr_app = app.clone();
     std::thread::spawn(move || {
-        for line in BufReader::new(stderr).lines().map_while(Result::ok) {
+        // Lossy on purpose: lines() would stop at the first non-UTF-8 byte and
+        // the engine would then block on a full stderr pipe.
+        for line in BufReader::new(stderr).split(b'\n').map_while(Result::ok) {
+            let line = String::from_utf8_lossy(&line).trim_end().to_string();
             emit_or_log(&stderr_app, "engine-log", line);
         }
     });
 
-    // Reap the child in the background so it doesn't become a zombie if it
-    // exits on its own (crash, or stdin closed).
+    // Reap the child, and tell the UI if it exits on its own (e.g. a crash).
+    let exit_app = app.clone();
     std::thread::spawn(move || {
-        let _ = child.wait();
+        let code = child.wait().ok().and_then(|status| status.code());
+        emit_or_log(&exit_app, "engine-exit", code);
     });
 }
 
