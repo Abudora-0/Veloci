@@ -1,9 +1,12 @@
 <div align="center">
-  <img src="docs/logo.png" alt="Veloci logo" width="120" />
+  <picture>
+    <source srcset="docs/logo-dark.svg" media="(prefers-color-scheme: dark)" />
+    <img src="docs/logo.svg" alt="Veloci" width="300" />
+  </picture>
 
-  # Veloci
+  **A download manager for Windows: videos, large files and whole pages.**
 
-  **A fast, themed desktop app for scanning and batch-downloading videos from supported listing pages.**
+  [Website](https://velocii.vercel.app) | [Download](https://github.com/Abudora-0/Veloci/releases/latest)
 
   ![Platform](https://img.shields.io/badge/platform-Windows-0078D6?style=flat-square&logo=windows11&logoColor=white)
   ![License](https://img.shields.io/badge/license-MIT-green?style=flat-square)
@@ -17,24 +20,61 @@
 
 ## Overview
 
-Veloci is a Tauri desktop app that scans listing/gallery pages, builds a persistent download queue, and pulls videos down in parallel through a [yt-dlp](https://github.com/yt-dlp/yt-dlp)-powered Python engine. It's built for bulk jobs: point it at a listing page (or a whole page range), let it discover every video on the page, and manage the resulting queue with per-item or bulk controls.
+Veloci is a Tauri desktop app with a Python download engine built on [yt-dlp](https://github.com/yt-dlp/yt-dlp). Paste one link to get that video or file, or paste a listing page (or a page range) to queue everything on it.
 
-A handful of listing-page templates get a tuned extractor for reliable pagination and link detection; any other site falls back to a generic, best-effort scan (same link-detection heuristic, no site-specific tuning), so it's worth trying against a page that isn't specifically supported.
+A few listing page templates have a tuned extractor; any other site gets a generic, best-effort scan.
 
 <div align="center">
-  <img src="docs/screenshot.png" alt="Veloci UI screenshot" width="820" />
+  <picture>
+    <source srcset="docs/screenshot-light.png" media="(prefers-color-scheme: light)" />
+    <img src="docs/screenshot.png" alt="The Veloci window with a table of downloads" width="885" />
+  </picture>
 </div>
 
 ## Features
 
-- **Multi-page scanning** — scan a single page or a full page range (`1-20`) in one go
-- **Concurrent downloads** — configurable parallelism with an optional per-download speed cap
-- **Quality selection** — Best/1080p/720p/480p/360p/Worst, with a direct CDN fast-path that skips local re-encoding wherever a site exposes real per-quality files, and automatic ffmpeg-based downscaling as a fallback
-- **Pause / resume / cancel** — per video or across the whole queue, IDM-style
-- **Duplicate detection** — a SQLite-backed queue remembers what's already been downloaded across sessions, so re-scanning a listing won't re-queue known videos
-- **Rich metadata** — thumbnails, titles, duration, and file size are probed and streamed in as they resolve
-- **Search, filters, and pagination** — find anything in a queue of hundreds of videos without the UI breaking a sweat
-- **Themed UI** — a custom dark "glass" interface with five accent themes, all built from scratch (no OS-native form controls)
+- **Download table**: every row shows a small picture, size, progress, speed and time left. Sort, search, or filter by video, audio, archives, programs and documents.
+- **Single video or file**: paste a link, check the title and size, pick a quality and folder, then download now or later.
+- **Listing pages**: scan one page or a range (`1-20`) and download the lot.
+- **Multi-connection downloads**: large files are split across up to 32 connections and resume after a pause or restart. The details panel shows which parts have arrived. Streams (HLS, DASH) download several fragments at once.
+- **Scheduler**: start waiting downloads at a set time on the days you choose, and pause them again later. Veloci can start with Windows for this.
+- **Proxy**: use an HTTP or SOCKS5 proxy just to open a blocked site and download the files directly, or route everything through it.
+- **Quality**: takes the closest version the site offers, so a 480p request does not download the original first. Converting with ffmpeg is an opt-in for sites that only offer one large file. "Sound only" keeps just the audio.
+- **History**: finished downloads are remembered, so a new scan does not queue them again. "Remove from list" keeps that history; "Forget" clears it.
+- **Readable errors**: failures say what went wrong, and passing network errors are retried automatically.
+- **Light and dark themes**, following Windows or fixed.
+- **Browser extension**: takes over browser downloads, spots videos on pages and grabs files from whole sites.
+- **Stays current**: the video site support (yt-dlp) updates itself once a day, verified against the published checksum.
+
+### Browser extension
+
+1. Open Veloci once. It registers itself with Chrome and Edge for your Windows user.
+2. Open `chrome://extensions` or `edge://extensions` and turn on **Developer mode**.
+3. In Veloci, go to **Settings > Browser extension** and press **Open the extension folder**.
+4. Back in the browser, choose **Load unpacked** and select that folder. After updating Veloci, press **Reload** there.
+
+What it does:
+
+- **Takes over downloads** of the file types you choose. A small window asks whether to download now, later, or in the browser; you can turn it off, or skip it for some file types. Hold **Alt** while clicking to keep one in the browser. If the app cannot be reached, the browser downloads the file as usual.
+- **Video button** on players with a quality menu, plus a list of the video and audio a page has loaded in the toolbar popup.
+- **Right-click** a link, video or page to send it, or collect every link on a page.
+- **Site grabber**: scans a page and, if you like, the pages it links to (up to two levels), then lets you filter and pick files.
+- **Settings**: file types, minimum size, sites to leave alone, quality, whether downloads start at once, and whether cookies are shared.
+
+DRM protected video cannot be downloaded.
+
+The extension talks to Veloci through [native messaging](https://developer.chrome.com/docs/extensions/develop/concepts/native-messaging): the browser starts `veloci.exe` only for this extension, so web pages cannot send downloads. So that sign-in downloads work, it can pass the cookies for the download's own address to the app. They stay on your PC, are never saved in the queue, YouTube and Google cookies are never sent, and you can switch this off.
+
+The registration is `HKCU\Software\Google\Chrome\NativeMessagingHosts\com.veloci.app` (and the same under `Microsoft\Edge`), pointing to a small file in `%LOCALAPPDATA%\com.veloci.app`. The copy of Veloci you started last receives the links, and a development build can only receive them while `npm run tauri dev` is running. Delete those keys to undo it.
+
+### Using a proxy
+
+Veloci does not provide a proxy or VPN. Enter the address of one you have under Settings, for example `socks5://127.0.0.1:40000` or `http://host:port`, and choose:
+
+- **To open sites, then download directly**: pages and video information go through the proxy, files do not. If a direct download fails, Veloci tries it once more through the proxy.
+- **For everything**: all traffic goes through the proxy.
+
+This affects Veloci only, not the rest of the system.
 
 ## Tech stack
 
@@ -53,7 +93,7 @@ A handful of listing-page templates get a tuned extractor for reliable paginatio
 - [Rust](https://www.rust-lang.org/tools/install) + the [Tauri prerequisites](https://tauri.app/start/prerequisites/) for your platform
 - [Node.js](https://nodejs.org/) 18+
 - [uv](https://docs.astral.sh/uv/) (Python package/venv manager) with Python 3.11+
-- [ffmpeg](https://ffmpeg.org/) on `PATH` (only needed for the local re-encode fallback path)
+- [ffmpeg](https://ffmpeg.org/) on `PATH` (needed to merge separate video and audio, and to convert)
 
 ### Setup (development)
 
@@ -68,36 +108,34 @@ npm install
 npm run tauri dev
 ```
 
-`npm run tauri dev` talks to the engine straight out of `engine/.venv` — fast to iterate on, but only works on a machine with that exact `uv`-managed environment set up, which is exactly why a dev build isn't what gets distributed (see below).
+`npm run tauri dev` talks to the engine straight out of `engine/.venv`, so it only works on a machine with that environment set up. Use a release build to share the app.
 
-### Building a portable release
+### Building a release
 
-A release build bundles the engine as a self-contained sidecar executable (via [PyInstaller](https://pyinstaller.org/)), so the installed app needs neither Python nor `uv` on the machine it runs on. Freeze it first, then build:
+A release bundles the engine as a folder built with [PyInstaller](https://pyinstaller.org/), with [Deno](https://deno.com/) beside it (yt-dlp needs it for YouTube), so the installed app needs neither Python nor `uv`. ffmpeg is not bundled and still has to be on `PATH`.
 
 ```bash
-# 1. Freeze the engine into a standalone executable
+# 1. Freeze the engine into app/src-tauri/engine-dist
 cd engine
 uv sync
-uv run pyinstaller --onefile --name veloci-engine --distpath dist src/veloci_engine/cli.py
+uv run python build.py
 
-# 2. Place it where Tauri expects a sidecar source (name must include your target triple --
-#    find yours with `rustc --print host-tuple`, e.g. x86_64-pc-windows-msvc)
-cp dist/veloci-engine.exe ../app/src-tauri/binaries/veloci-engine-x86_64-pc-windows-msvc.exe
-
-# 3. Build the installer -- Tauri copies the sidecar in and strips the target-triple suffix
+# 2. Build the installer
 cd ../app
 npm install
 npm run tauri build
 ```
 
-The installer (`.msi`/`-setup.exe`, under `app/src-tauri/target/release/bundle/`) is then fully self-contained.
+The installers (`.msi` and `-setup.exe`) are under `app/src-tauri/target/release/bundle/`.
 
 ## Project layout
 
 ```
 Veloci/
 ├── app/            Tauri shell: Rust backend (src-tauri/) + TypeScript frontend (src/)
-└── engine/          Python download engine (yt-dlp subprocess pool, SQLite queue, site extractors)
+├── engine/         Python download engine (yt-dlp, segmented downloads, SQLite queue, site extractors)
+├── extension/      Chrome and Edge extension: download takeover, video button, site grabber
+└── landing/        Website
 ```
 
 ## License
