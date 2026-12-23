@@ -1,0 +1,186 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Veloci docs</title>
+  <meta name="description" content="How to use Veloci: downloads, listing pages, the scheduler, the browser extension, proxies and fixes for common problems." />
+  <link rel="icon" href="/assets/logo.png" />
+  <link rel="preload" href="/assets/poppins-semibold.woff2" as="font" type="font/woff2" crossorigin />
+  <link rel="stylesheet" href="/styles.css" />
+  <link rel="stylesheet" href="/docs.css" />
+</head>
+<body class="docs-page">
+<header class="wrap bar">
+    <a class="brand" href="/">
+      <svg viewBox="0 0 418 100" role="img" aria-label="Veloci">
+        <rect width="100" height="100" rx="22" />
+        <path class="claw" transform="translate(13 12.6) scale(.75)" d="M10 16 46 6c30 4 46 30 38 56-6 18-22 29-46 34 16-16 23-30 19-44-5-15-22-20-47-11z" />
+        <path transform="translate(122 10.6) scale(.98)" d="M68.2 8.6 42.6 78.4H25.6L0 8.6H15L34.2 64.1L53.3 8.6ZM126.9 54.9H86.4Q86.9 60.9 90.6 64.3Q94.3 67.7 99.7 67.7Q107.5 67.7 110.8 61H125.9Q123.5 69 116.7 74.2Q109.9 79.3 100 79.3Q92 79.3 85.7 75.8Q79.3 72.2 75.8 65.7Q72.2 59.2 72.2 50.7Q72.2 42.1 75.7 35.6Q79.2 29.1 85.5 25.6Q91.8 22.1 100 22.1Q107.9 22.1 114.1 25.5Q120.4 28.9 123.8 35.2Q127.3 41.4 127.3 49.5Q127.3 52.5 126.9 54.9ZM112.8 45.5Q112.7 40.1 108.9 36.9Q105.1 33.6 99.6 33.6Q94.4 33.6 90.8 36.8Q87.3 39.9 86.5 45.5ZM150.7 4.4V78.4H136.7V4.4ZM160.2 50.7Q160.2 42.2 164 35.7Q167.7 29.2 174.2 25.7Q180.7 22.1 188.7 22.1Q196.7 22.1 203.2 25.7Q209.7 29.2 213.5 35.7Q217.2 42.2 217.2 50.7Q217.2 59.2 213.4 65.7Q209.5 72.2 202.9 75.8Q196.4 79.3 188.3 79.3Q180.3 79.3 173.9 75.8Q167.5 72.2 163.9 65.7Q160.2 59.2 160.2 50.7ZM202.8 50.7Q202.8 42.8 198.7 38.6Q194.5 34.3 188.5 34.3Q182.5 34.3 178.4 38.6Q174.4 42.8 174.4 50.7Q174.4 58.6 178.4 62.9Q182.3 67.1 188.3 67.1Q192.1 67.1 195.5 65.2Q198.8 63.4 200.8 59.7Q202.8 56 202.8 50.7ZM250.5 22.1Q260.8 22.1 267.6 27.3Q274.3 32.4 276.6 41.7H261.5Q260.3 38.1 257.5 36Q254.6 34 250.4 34Q244.4 34 240.9 38.4Q237.4 42.7 237.4 50.7Q237.4 58.6 240.9 63Q244.4 67.3 250.4 67.3Q258.9 67.3 261.5 59.7H276.6Q274.3 68.7 267.5 74Q260.7 79.3 250.5 79.3Q242.5 79.3 236.3 75.8Q230.1 72.2 226.6 65.8Q223.1 59.3 223.1 50.7Q223.1 42.1 226.6 35.7Q230.1 29.2 236.3 25.7Q242.5 22.1 250.5 22.1ZM284.6 8.2Q284.6 4.7 287.1 2.4Q289.5 0 293.2 0Q296.9 0 299.4 2.4Q301.8 4.7 301.8 8.2Q301.8 11.7 299.4 14.1Q296.9 16.4 293.2 16.4Q289.5 16.4 287.1 14.1Q284.6 11.7 284.6 8.2ZM300.1 23V78.4H286.1V23Z" />
+      </svg>
+    </a>
+    <nav aria-label="Main">
+      <a href="/#features">Features</a>
+      <a href="/#extension">Browser extension</a>
+      <a href="/docs" aria-current="page">Docs</a>
+      <a href="https://github.com/Abudora-0/Veloci">GitHub</a>
+      <a class="button small" href="/download">Download</a>
+    </nav>
+  </header>
+
+<main class="docs">
+  <nav class="docs-toc" aria-label="On this page">
+    <ul>
+      <li><a href="#install">Install</a></li>
+      <li><a href="#your-first-download">Your first download</a></li>
+      <li><a href="#download-a-whole-page">Download a whole page</a></li>
+      <li><a href="#pause-resume-and-speed">Pause, resume and speed</a></li>
+      <li><a href="#schedule-downloads">Schedule downloads</a></li>
+      <li><a href="#browser-extension">Browser extension</a></li>
+      <li><a href="#use-a-proxy">Use a proxy</a></li>
+      <li><a href="#shortcuts">Shortcuts</a></li>
+      <li><a href="#troubleshooting">Troubleshooting</a></li>
+    </ul>
+  </nav>
+  <article class="docs-body">
+    <h1>Veloci docs</h1>
+    <div class="docs-lead"><p>Veloci downloads videos, large files and everything on a listing page. This page explains the app, the browser extension and the settings, and what to do when a download fails.</p>
+</div>
+<section id="install">
+<h2>Install</h2>
+<ol>
+<li><a href="/download">Download the installer</a> and open it. An <a href="/download/msi">MSI package</a> is also available.</li>
+<li>If SmartScreen appears, choose <strong>More info</strong>, then <strong>Run anyway</strong>. The installer is not signed yet.</li>
+<li>Open Veloci once, so it can register itself with Chrome and Edge.</li>
+</ol>
+<p>Veloci needs 64-bit Windows. Python and the video tools it uses are included.</p>
+<h3 id="install-add-ffmpeg">Add ffmpeg</h3>
+<p>Many video sites send picture and sound separately. Veloci joins them with <a href="https://ffmpeg.org/download.html">ffmpeg</a>, which is not included. Install it and make sure it is on your <code>PATH</code>, then restart Veloci. You also need it to convert a video to a smaller size.</p>
+</section>
+<section id="your-first-download">
+<h2>Your first download</h2>
+<ol>
+<li>Copy a link and press <kbd>Ctrl</kbd> <kbd>V</kbd> anywhere in the window, or choose <strong>Add link</strong>.</li>
+<li>Check the title and size, then pick a quality and a folder.</li>
+<li>Choose <strong>Download</strong>, or <strong>Download later</strong> to leave it for the scheduler.</li>
+</ol>
+<p>Several links in one paste are added together.</p>
+<h3 id="your-first-download-quality">Quality</h3>
+<p>Veloci takes the closest version the site offers, so asking for 480p does not fetch the original first. <strong>Sound only</strong> keeps just the audio.</p>
+<p>Some sites offer one large file and nothing smaller. Turn on <strong>Convert when the site has nothing that small</strong> to have it made smaller after the download. This is slow, because the large file comes first.</p>
+</section>
+<section id="download-a-whole-page">
+<h2>Download a whole page</h2>
+<p>Paste the address of a listing page. Veloci scans it and shows what it found, and you tick what you want.</p>
+<p>If the site splits its list into pages, enter one number or a range such as <code>1-20</code>. A few kinds of listing page have their own reader. For all others Veloci makes a best guess, so check the results before you start.</p>
+<p>Finished downloads are remembered, and a later scan does not add them again. <strong>Remove from list</strong> keeps that memory. <strong>Forget</strong> clears it.</p>
+</section>
+<section id="pause-resume-and-speed">
+<h2>Pause, resume and speed</h2>
+<p>Large files are split into parts that download side by side, 16 by default. When you pause, or close the app, each part keeps what it has and continues from there.</p>
+<div class="docs-table"><table>
+<thead><tr><th scope="col">Setting</th><th scope="col">What it changes</th></tr></thead>
+<tbody>
+<tr><td>Connections per file</td><td>How many parts, from 1 to 32</td></tr>
+<tr><td>Downloads at once</td><td>How many files at the same time, from 1 to 16</td></tr>
+<tr><td>Speed limit for each download</td><td>In MB/s, so the rest of the house can use the internet</td></tr>
+</tbody>
+</table></div>
+<p>More connections are not always faster. Some servers limit them, and a few refuse. If a site gives errors, try 4 or 8.</p>
+</section>
+<section id="schedule-downloads">
+<h2>Schedule downloads</h2>
+<p>Open <strong>Scheduler</strong>, set a start time and pick the days. Waiting and paused downloads then start by themselves. You can also set a time to pause them again.</p>
+<p>Veloci has to be open and the PC awake at that time. In Settings you can start Veloci with Windows. It opens minimized.</p>
+</section>
+<section id="browser-extension">
+<h2>Browser extension</h2>
+<p>The extension for Chrome and Edge is part of the app.</p>
+<h3 id="browser-extension-add-it">Add it</h3>
+<ol>
+<li>Open <code>chrome://extensions</code> or <code>edge://extensions</code> and turn on <strong>Developer mode</strong>.</li>
+<li>In Veloci, go to <strong>Settings > Browser extension</strong> and press <strong>Open the extension folder</strong>.</li>
+<li>In the browser, choose <strong>Load unpacked</strong> and select that folder.</li>
+</ol>
+<p>After you update Veloci, press <strong>Reload</strong> on the extension.</p>
+<h3 id="browser-extension-what-it-does">What it does</h3>
+<ul>
+<li><strong>Takes over downloads</strong> of the file types you choose. A small window asks whether to download now, later, or in the browser. You can turn the question off.</li>
+<li><strong>Shows a button on video players</strong> with a quality menu. The toolbar popup lists video and audio the page has loaded.</li>
+<li><strong>Adds right-click items</strong> to send a link, video or page, or to collect every link on a page.</li>
+<li><strong>Grabs files from a site.</strong> It scans a page and, if you like, the pages it links to, up to two levels. Then you filter and pick.</li>
+</ul>
+<p>Hold <kbd>Alt</kbd> while clicking a link to keep that one in the browser. If Veloci cannot be reached, the browser downloads the file as usual.</p>
+<h3 id="browser-extension-cookies">Cookies</h3>
+<p>For downloads that need a sign-in, the extension can pass the cookies of the download's own address to the app. They stay on your PC and are not saved in the queue. YouTube and Google cookies are never sent. You can switch this off in the extension settings.</p>
+</section>
+<section id="use-a-proxy">
+<h2>Use a proxy</h2>
+<p>Veloci does not come with a proxy or VPN. If you have one, enter its address in Settings, for example <code>socks5://127.0.0.1:40000</code> or <code>http://host:port</code>, and press <strong>Test proxy</strong>.</p>
+<div class="docs-table"><table>
+<thead><tr><th scope="col">Choice</th><th scope="col">What goes through the proxy</th></tr></thead>
+<tbody>
+<tr><td>To open sites, then download directly</td><td>Pages and video information. Files come directly at full speed. If that fails, Veloci tries once more through the proxy.</td></tr>
+<tr><td>For everything</td><td>All traffic from Veloci</td></tr>
+</tbody>
+</table></div>
+<p>Other programs on your PC are not affected.</p>
+</section>
+<section id="shortcuts">
+<h2>Shortcuts</h2>
+<div class="docs-table"><table>
+<thead><tr><th scope="col">Key</th><th scope="col">Does</th></tr></thead>
+<tbody>
+<tr><td><kbd>Ctrl</kbd> <kbd>V</kbd></td><td>Add the links you copied</td></tr>
+<tr><td><kbd>Ctrl</kbd> <kbd>N</kbd></td><td>Add a link</td></tr>
+<tr><td><kbd>Ctrl</kbd> <kbd>F</kbd></td><td>Search</td></tr>
+<tr><td><kbd>Ctrl</kbd> <kbd>A</kbd></td><td>Select everything in the list</td></tr>
+<tr><td><kbd>Space</kbd></td><td>Pause or start the selected downloads</td></tr>
+<tr><td><kbd>Delete</kbd></td><td>Remove the selected downloads</td></tr>
+<tr><td><kbd>Esc</kbd></td><td>Clear the search or the selection</td></tr>
+</tbody>
+</table></div>
+</section>
+<section id="troubleshooting">
+<h2>Troubleshooting</h2>
+<h3 id="troubleshooting-a-video-has-no-sound-or-picture-and-sound-are-separate-files">A video has no sound, or picture and sound are separate files</h3>
+<p>ffmpeg is missing. See <a href="#install-add-ffmpeg">Add ffmpeg</a>.</p>
+<h3 id="troubleshooting-a-video-site-stopped-working">A video site stopped working</h3>
+<p>Video sites change often. The part that reads them, yt-dlp, updates itself once a day. You can also press <strong>Check for update</strong> in Settings.</p>
+<h3 id="troubleshooting-the-extension-cannot-reach-veloci">The extension cannot reach Veloci</h3>
+<p>Open Veloci once, then press <strong>Reload</strong> on the extension. If you have more than one copy of Veloci, the one you started last receives the links.</p>
+<h3 id="troubleshooting-it-says-the-video-is-protected">It says the video is protected</h3>
+<p>Services such as Netflix protect their video with DRM. Veloci cannot download it.</p>
+<h3 id="troubleshooting-something-else">Something else</h3>
+<p>Failed downloads say what went wrong. <a href="https://github.com/Abudora-0/Veloci/issues">Open an issue</a> with that text and the kind of link. Leave out anything private in the address.</p>
+</section>
+  </article>
+</main>
+
+<footer>
+    <div class="wrap foot">
+      <div>
+        <strong>Veloci</strong>
+        <p>A free download manager for Windows. Built with Tauri, Rust, Python and yt-dlp.</p>
+      </div>
+      <nav aria-label="Product">
+        <h2>Veloci</h2>
+        <a href="/download">Download</a>
+        <a href="/#features">Features</a>
+        <a href="/#extension">Browser extension</a>
+      </nav>
+      <nav aria-label="Help">
+        <h2>Help</h2>
+        <a href="/docs" aria-current="page">Docs</a>
+        <a href="/docs#troubleshooting">Troubleshooting</a>
+        <a href="https://github.com/Abudora-0/Veloci/issues">Report a problem</a>
+      </nav>
+      <nav aria-label="Source">
+        <h2>Source</h2>
+        <a href="https://github.com/Abudora-0/Veloci">Code on GitHub</a>
+        <a href="https://github.com/Abudora-0/Veloci/blob/main/LICENSE">MIT license</a>
+      </nav>
+    </div>
+  </footer>
+</body>
+</html>
