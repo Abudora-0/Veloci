@@ -39,6 +39,10 @@
 
 ## 工作原理
 
+<p align="center">
+  <img src="../../docs/how-it-works.svg" alt="Veloci: 工作原理">
+</p>
+
 1. 你粘贴链接，或从浏览器发送。
 2. 基于 yt-dlp 的引擎找到文件并加入队列。
 3. 大文件分成多个部分同时下载。

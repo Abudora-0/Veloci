@@ -87,6 +87,10 @@ This affects Veloci only, not the rest of the system.
 
 ## How it works
 
+<p align="center">
+  <img src="docs/how-it-works.svg" alt="A link goes to the engine, which finds the video, downloads it in parallel parts that survive a pause, and joins video and sound into one file.">
+</p>
+
 Veloci is two programs. The window is a Tauri app, and the downloading is done by a Python engine that it starts and talks to in lines of JSON.
 
 1. You paste a link, or the browser extension sends one. The engine asks yt-dlp what is there. For a listing page it scans the page for items.

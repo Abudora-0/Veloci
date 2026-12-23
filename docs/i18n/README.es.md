@@ -39,6 +39,10 @@ Pega un enlace y Veloci descarga el archivo. Tras una pausa o un reinicio sigue 
 
 ## Cómo funciona
 
+<p align="center">
+  <img src="../../docs/how-it-works.svg" alt="Veloci: Cómo funciona">
+</p>
+
 1. Pegas un enlace o lo envías desde el navegador.
 2. El motor, basado en yt-dlp, encuentra los archivos y los pone en cola.
 3. Un archivo grande se descarga en varias partes a la vez.

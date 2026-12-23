@@ -39,6 +39,10 @@ Cole um link e o Veloci baixa o arquivo. Depois de uma pausa ou reinício, conti
 
 ## Como funciona
 
+<p align="center">
+  <img src="../../docs/how-it-works.svg" alt="Veloci: Como funciona">
+</p>
+
 1. Você cola um link ou envia pelo navegador.
 2. O motor, baseado no yt-dlp, acha os arquivos e coloca na fila.
 3. Um arquivo grande é baixado em várias partes ao mesmo tempo.

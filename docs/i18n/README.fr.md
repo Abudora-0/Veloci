@@ -39,6 +39,10 @@ Collez un lien et Veloci télécharge le fichier. Après une pause ou un redéma
 
 ## Comment ça marche
 
+<p align="center">
+  <img src="../../docs/how-it-works.svg" alt="Veloci: Comment ça marche">
+</p>
+
 1. Vous collez un lien ou l'envoyez depuis le navigateur.
 2. Le moteur, basé sur yt-dlp, trouve les fichiers et les met en file.
 3. Un gros fichier arrive en plusieurs parties à la fois.
