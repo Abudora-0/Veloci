@@ -19,6 +19,7 @@ __pycache__/
 /engine/build/
 /engine/dist/
 /engine/*.spec
+!/engine/veloci-engine.spec
 /app/src-tauri/engine-dist/
 
 # Editor / OS

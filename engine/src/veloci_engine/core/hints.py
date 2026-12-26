@@ -14,6 +14,25 @@ from pathlib import Path
 import httpx
 
 
+def covers(site: str, host: str) -> bool:
+    """Whether a saved sign-in for site belongs to host."""
+    return host == site or host.endswith(f".{site}")
+
+
+class _SiteAuth(httpx.BasicAuth):
+    """A saved password, sent to its own site only."""
+
+    def __init__(self, site: str, user: str, password: str) -> None:
+        super().__init__(user, password)
+        self.site = site
+
+    def auth_flow(self, request: httpx.Request):
+        if covers(self.site, request.url.host):
+            yield from super().auth_flow(request)
+        else:
+            yield request
+
+
 def _clean(value: object) -> str | None:
     """A header or cookie field, or None if it could break out of its line."""
     text = str(value or "")
@@ -27,6 +46,10 @@ class Hints:
     title: str | None = None  # the page's title, better than a stream's file name
     filename: str | None = None  # the name the browser would have saved as
     cookies: tuple[dict, ...] = ()
+    login: tuple[str, str, str] | None = None  # (site, user, password) saved in Settings
+
+    def auth(self) -> httpx.Auth | None:
+        return _SiteAuth(*self.login) if self.login else None
 
     @classmethod
     def from_message(cls, data: dict | None) -> Hints:
@@ -68,6 +91,8 @@ class Hints:
     def yt_dlp_args(self, directory: Path) -> list[str]:
         """Arguments for yt-dlp; directory holds the cookie file it needs."""
         args = []
+        if self.login:
+            args += ["--username", self.login[1], "--password", self.login[2]]
         if self.referer:
             args += ["--referer", self.referer]
         if self.user_agent:

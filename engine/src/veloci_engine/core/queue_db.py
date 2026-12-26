@@ -37,7 +37,10 @@ _MIGRATED_COLUMNS = {
     "quality": "TEXT",
     "dest_dir": "TEXT",
     "hidden": "INTEGER NOT NULL DEFAULT 0",  # removed from the list, history kept
+    "position": "INTEGER",  # set once the queue is reordered; until then, order of adding
 }
+
+_QUEUE_ORDER = "COALESCE(position, rowid)"
 
 
 @dataclass
@@ -105,6 +108,29 @@ class QueueDB:
     def set_choices(self, url: str, dest_dir: str, quality: str) -> None:
         with self._transaction() as conn:
             conn.execute("UPDATE videos SET dest_dir = ?, quality = ? WHERE url = ?", (dest_dir, quality, url))
+
+    def in_queue_order(self, pending: list[str]) -> list[str]:
+        """What is waiting to run, first first: the pending urls and those not started."""
+        with self._transaction() as conn:
+            placeholders = ",".join("?" * len(pending))
+            rows = conn.execute(
+                f"SELECT url FROM videos WHERE (hidden = 0 AND status IN (?, ?)) OR url IN ({placeholders}) "
+                f"ORDER BY {_QUEUE_ORDER}",
+                (QUEUED, PAUSED, *pending),
+            ).fetchall()
+            return [row["url"] for row in rows]
+
+    def set_queue_order(self, urls: list[str]) -> None:
+        with self._transaction() as conn:
+            conn.executemany("UPDATE videos SET position = ? WHERE url = ?", [(n, url) for n, url in enumerate(urls)])
+
+    def change_url(self, url: str, new_url: str) -> None:
+        """The same download at a new address."""
+        with self._transaction() as conn:
+            conn.execute(
+                "UPDATE videos SET url = ?, status = ?, error = NULL, updated_at = datetime('now') WHERE url = ?",
+                (new_url, PAUSED, url),
+            )
 
     def hide(self, urls: list[str]) -> None:
         with self._transaction() as conn:

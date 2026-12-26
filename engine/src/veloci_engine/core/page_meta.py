@@ -77,7 +77,7 @@ def fetch_page_meta(
 ) -> PageMeta:
     """Best-effort: an unreachable page just yields an empty result."""
     try:
-        with net.client(proxy, timeout=timeout, cookies=hints.jar()) as client:
+        with net.client(proxy, timeout=timeout, cookies=hints.jar(), auth=hints.auth()) as client:
             # Streamed so that a direct media url is rejected on its headers
             # instead of the whole video being read into memory.
             with client.stream("GET", url, headers=hints.headers()) as response:

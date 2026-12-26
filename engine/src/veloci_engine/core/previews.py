@@ -38,6 +38,11 @@ def existing(url: str) -> str | None:
     return str(path) if path.exists() else None
 
 
+def move(url: str, new_url: str) -> None:
+    if path_for(url).exists():
+        path_for(url).replace(path_for(new_url))
+
+
 def remove(url: str) -> None:
     path_for(url).unlink(missing_ok=True)
 

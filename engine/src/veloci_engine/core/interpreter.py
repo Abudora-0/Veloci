@@ -29,7 +29,7 @@ import sys
 from functools import lru_cache
 from pathlib import Path
 
-from veloci_engine.core import updater
+from veloci_engine.core import net, updater
 
 YTDLP_PASSTHROUGH_FLAG = "--ytdlp-passthrough"
 
@@ -53,18 +53,28 @@ def _deno_path() -> str | None:
 
 
 def yt_dlp_command() -> list[str]:
-    if updated := updater.installed():
+    updated = updater.installed()
+    if updated:
         command = [str(updated)]
     elif getattr(sys, "frozen", False):
         command = [sys.executable, YTDLP_PASSTHROUGH_FLAG]
     else:
         command = [_PYTHON_EXECUTABLE, "-m", "yt_dlp"]
+    # The passthrough already tries IPv4 first; the others can only be forced.
+    if (updated or not getattr(sys, "frozen", False)) and net.has_ipv4():
+        command.append("--force-ipv4")
     # The user's own yt-dlp config must not change how Veloci's calls behave.
     command += ["--ignore-config", "--encoding", "utf-8"]
     if deno := _deno_path():
         command += ["--js-runtimes", f"deno:{deno}"]
     # Only used if Deno is missing.
     return [*command, "--js-runtimes", "node"]
+
+
+def gallery_dl_command() -> list[str]:
+    if getattr(sys, "frozen", False):
+        return [str(Path(sys.executable).with_name("gallery-dl.exe"))]
+    return [_PYTHON_EXECUTABLE, "-m", "gallery_dl"]
 
 
 def subprocess_env() -> dict:

@@ -9,6 +9,7 @@ so nothing is left behind there either.
 import shutil
 import subprocess
 import sys
+from importlib.metadata import distribution
 from pathlib import Path
 
 import deno
@@ -21,17 +22,16 @@ def main() -> None:
     shutil.rmtree(DIST, ignore_errors=True)
     subprocess.run(
         [
-            sys.executable, "-m", "PyInstaller",
-            "--noconfirm", "--onedir", "--name", "veloci-engine",
-            "--distpath", str(DIST), "--workpath", str(ENGINE / "build"), "--specpath", str(ENGINE / "build"),
-            "--paths", str(ENGINE / "src"),
-            # Optional imports that PyInstaller follows if they happen to be installed.
-            "--exclude-module", "numpy", "--exclude-module", "PIL",
-            str(ENGINE / "src" / "veloci_engine" / "cli.py"),
+            sys.executable, "-m", "PyInstaller", "--noconfirm",
+            "--distpath", str(DIST), "--workpath", str(ENGINE / "build"),
+            str(ENGINE / "veloci-engine.spec"),
         ],
         check=True,
     )
     shutil.copy2(deno.find_deno_bin(), DIST / "veloci-engine" / "deno.exe")
+    # gallery-dl is GPL, so its license travels with it.
+    license_file = next(f for f in distribution("gallery-dl").files if f.name == "LICENSE")
+    shutil.copy2(license_file.locate(), DIST / "veloci-engine" / "gallery-dl-LICENSE.txt")
 
 
 if __name__ == "__main__":

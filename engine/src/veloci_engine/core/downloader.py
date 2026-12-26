@@ -8,6 +8,7 @@ which also merges them.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import functools
 import glob
 import hashlib
@@ -16,8 +17,9 @@ import re
 import shutil
 import tempfile
 import threading
+import time
 from collections import deque
-from concurrent.futures import Executor
+from concurrent.futures import Executor, ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
@@ -39,6 +41,7 @@ _FILEPATH_PREFIX = "VELOCI_FILEPATH "
 _STALL_TIMEOUT_SECONDS = 90.0
 _FFPROBE_TIMEOUT_SECONDS = 20.0
 _FFMPEG_TIMEOUT_SECONDS = 1200.0
+_ALBUM_FILES_AT_ONCE = 4
 
 _UNSAFE_FILENAME_CHARS = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
 
@@ -50,10 +53,12 @@ ProcessCallback = Callable[[asyncio.subprocess.Process], None]
 class Options:
     quality: str = "best"
     connections: int = 8
-    rate_limit: float | None = None  # MB/s per download
+    limiter: segmented.RateLimiter = field(default_factory=segmented.RateLimiter)  # for all downloads
+    sharing: Callable[[], int] = lambda: 1  # how many downloads the limit is split between
     convert: bool = False  # re-encode when the site has nothing small enough
     network: Network = field(default_factory=Network)
     hints: Hints = NO_HINTS
+    sort_folders: bool = False  # Video, Music and so on under the chosen folder
 
 
 @dataclass
@@ -71,8 +76,29 @@ def _safe_name(text: str, limit: int) -> str:
     return _UNSAFE_FILENAME_CHARS.sub("_", text)[:limit].strip(" .") or "video"
 
 
+_TYPE_FOLDERS = {
+    "Video": "mp4 mkv avi mov wmv flv webm m4v mpg mpeg 3gp ts",
+    "Music": "mp3 m4a aac flac wav ogg opus wma",
+    "Pictures": "jpg jpeg png gif webp bmp svg avif heic",
+    "Compressed": "zip rar 7z gz tar xz bz2 iso img",
+    "Programs": "exe msi msix apk dmg pkg deb rpm",
+    "Documents": "pdf epub doc docx xls xlsx ppt pptx txt csv rtf",
+}
+
+
+def _type_folder(media: resolver.Media, quality: str) -> str:
+    if media.kind == resolver.GALLERY:
+        return "Pictures"
+    if media.kind == resolver.VIDEO:
+        return "Music" if quality == resolver.AUDIO else "Video"
+    extension = Path(media.title or "").suffix.lstrip(".").lower()
+    return next((name for name, list_ in _TYPE_FOLDERS.items() if extension in list_.split()), "Other")
+
+
 def _target_path(dest_dir: Path, media: resolver.Media, choice: resolver.Choice, quality: str) -> Path:
     tag = hashlib.sha1(media.url.encode()).hexdigest()[:8]
+    if media.kind == resolver.GALLERY:
+        return dest_dir / f"{_safe_name(media.title or 'post', 100)} [{tag}]"  # a folder
     if media.kind == resolver.FILE:
         name = _safe_name(media.title or "download", 150)
         target = dest_dir / name
@@ -92,6 +118,12 @@ def _target_path(dest_dir: Path, media: resolver.Media, choice: resolver.Choice,
 
 def remove_partial_files(target: Path) -> None:
     """Delete what an unfinished download of target left behind."""
+    if target.is_dir():  # an album: the finished files stay
+        for path in target.glob("*.part*"):
+            path.unlink(missing_ok=True)
+        with contextlib.suppress(OSError):
+            target.rmdir()  # only if nothing finished
+        return
     ext = re.escape(target.suffix.lstrip("."))
     # ours: name.ext.part[.json]; yt-dlp: name.ext.ytdl, name.f137.mp4[.part]
     leftover = re.compile(rf"(?:{ext}(?:\.part.*|\.ytdl)|f[\w-]+\.\w+(?:\.part.*|\.ytdl)?)")
@@ -303,38 +335,96 @@ async def _download_with_yt_dlp(
         "-o", f"{target.stem.replace('%', '%%')}.%(ext)s",
         *net.yt_dlp_proxy_args(proxy),
     ]
-    if options.rate_limit:
-        args += ["--limit-rate", f"{options.rate_limit}M"]
-
-    run = functools.partial(_run_yt_dlp, on_progress=on_progress, on_process_started=on_process_started)
-    with tempfile.TemporaryDirectory() as tmp:
-        args += options.hints.yt_dlp_args(Path(tmp))
-        if media.info is None:
-            filepath = await run([*args, "--referer", media.url, "--", choice.video.url])
-        else:
-            # Sort by resolution instead of forcing format ids: yt-dlp knows which
-            # of a site's formats actually download.
-            height = resolver.target_height(options.quality)
-            if options.quality == resolver.AUDIO:
-                args += ["-f", "ba[ext=m4a]/ba/b"]
-            elif options.quality == "worst":
-                args += ["-S", "+res,+size"]
-            elif height:
-                args += ["-S", f"res:{height}"]
-            if media.source:
-                args += ["--referer", media.url]
-            # Reusing the extraction means a proxy used to open the site isn't
-            # needed again for the files.
-            info_path = Path(tmp) / "info.json"
-            info_path.write_text(json.dumps(media.info), encoding="utf-8")
-            fresh = ["--no-playlist", "--", media.source or media.url]
-            attempts = [["--load-info-json", str(info_path)], fresh, ["--impersonate", "chrome", *fresh]]
-            filepath = await _first_that_works(run, args, attempts, stop)
+    # yt-dlp runs on its own, so it gets its part of the limit when it starts.
+    with options.limiter.lend(options.sharing()) as limit:
+        if limit:
+            args += ["--limit-rate", str(int(limit))]
+        run = functools.partial(_run_yt_dlp, on_progress=on_progress, on_process_started=on_process_started)
+        with tempfile.TemporaryDirectory() as tmp:
+            args += options.hints.yt_dlp_args(Path(tmp))
+            if media.info is None:
+                filepath = await run([*args, "--referer", media.url, "--", choice.video.url])
+            else:
+                # Sort by resolution instead of forcing format ids: yt-dlp knows which
+                # of a site's formats actually download.
+                height = resolver.target_height(options.quality)
+                if options.quality == resolver.AUDIO:
+                    args += ["-f", "ba[ext=m4a]/ba/b"]
+                elif options.quality == "worst":
+                    args += ["-S", "+res,+size"]
+                elif height:
+                    args += ["-S", f"res:{height}"]
+                if media.source:
+                    args += ["--referer", media.url]
+                # Reusing the extraction means a proxy used to open the site isn't
+                # needed again for the files.
+                info_path = Path(tmp) / "info.json"
+                info_path.write_text(json.dumps(media.info), encoding="utf-8")
+                fresh = ["--no-playlist", "--", media.source or media.url]
+                attempts = [["--load-info-json", str(info_path)], fresh, ["--impersonate", "chrome", *fresh]]
+                filepath = await _first_that_works(run, args, attempts, stop)
 
     result = Path(filepath) if filepath else target
     if not result.exists():
         raise RuntimeError("yt-dlp finished without writing a file")
     return result
+
+
+async def _download_album(
+    media: resolver.Media,
+    folder: Path,
+    options: Options,
+    proxy: str | None,
+    stop: threading.Event,
+    on_progress: Callable[[dict], None],
+) -> None:
+    """Every file of a post into its own folder, a few at a time."""
+    loop = asyncio.get_running_loop()
+    folder.mkdir(parents=True, exist_ok=True)
+    total = len(media.formats)
+    finished = [False] * total
+    received = 0
+    started = time.monotonic()
+    pool = ThreadPoolExecutor(_ALBUM_FILES_AT_ONCE, thread_name_prefix="album")
+
+    async def fetch(number: int, item: resolver.Format) -> None:
+        nonlocal received
+        path = folder / f"{number + 1:02d}.{item.ext}"
+        await loop.run_in_executor(
+            pool,
+            lambda: segmented.download(
+                item.url,
+                path,
+                headers=item.headers,
+                cookies=options.hints.jar(),
+                auth=options.hints.auth(),
+                proxy=proxy,
+                connections=1,
+                limiter=options.limiter,
+                stop=stop,
+            ),
+        )
+        finished[number] = True
+        received += path.stat().st_size
+        done = sum(finished)
+        on_progress(
+            {
+                "percent": f"{done / total * 100:.1f}%",
+                "speed": f"{segmented.human(received / max(time.monotonic() - started, 0.1))}/s",
+                "eta": "-",
+                "downloaded": segmented.human(received),
+                "total": "N/A",
+                "connections": min(_ALBUM_FILES_AT_ONCE, total - done),
+            }
+        )
+
+    try:
+        # Every file gets its turn before the first failure is reported.
+        results = await asyncio.gather(*(fetch(n, f) for n, f in enumerate(media.formats)), return_exceptions=True)
+    finally:
+        pool.shutdown(wait=False)
+    if failures := [r for r in results if isinstance(r, BaseException)]:
+        raise failures[0]
 
 
 async def _transfer(
@@ -348,6 +438,9 @@ async def _transfer(
     on_progress: Callable[[dict], None],
     on_process_started: ProcessCallback | None,
 ) -> Path:
+    if media.kind == resolver.GALLERY:
+        await _download_album(media, target, options, proxy, stop, on_progress)
+        return target
     # A site's audio track is best left to yt-dlp, which knows how it is served.
     if not choice.direct or (options.quality == resolver.AUDIO and media.info):
         return await _download_with_yt_dlp(
@@ -355,7 +448,6 @@ async def _transfer(
         )
 
     loop = asyncio.get_running_loop()
-    rate = options.rate_limit * 1024 * 1024 if options.rate_limit else None
     fetch = loop.run_in_executor(
         executor,
         lambda: segmented.download(
@@ -363,9 +455,10 @@ async def _transfer(
             target,
             headers=choice.video.headers,
             cookies=options.hints.jar(),
+            auth=options.hints.auth(),
             proxy=proxy,
             connections=options.connections,
-            rate_limit=rate,
+            limiter=options.limiter,
             stop=stop,
             on_progress=lambda fields: loop.call_soon_threadsafe(on_progress, fields),
         ),
@@ -382,6 +475,22 @@ async def _transfer(
     return target
 
 
+async def _look_up(
+    url: str, options: Options, stop: threading.Event, on_process_started: ProcessCallback | None
+) -> resolver.Media | None:
+    """None if stopped while waiting."""
+    proxy = options.network.page_proxy
+    if task := resolver.claim(url, proxy, options.hints):
+        while not task.done():
+            if stop.is_set():
+                return None
+            await asyncio.wait([task], timeout=0.2)
+        # A failed lookup gets a second chance below.
+        if task.exception() is None:
+            return task.result()
+    return await resolver.resolve(url, proxy=proxy, on_process_started=on_process_started, hints=options.hints)
+
+
 async def download_one(
     url: str,
     dest_dir: Path,
@@ -394,6 +503,7 @@ async def download_one(
     on_process_started: ProcessCallback | None = None,
     on_target: Callable[[Path], None] | None = None,
     on_media: Callable[[resolver.Media, resolver.Choice], None] | None = None,
+    resume: Path | None = None,  # where an earlier attempt was writing
 ) -> DownloadResult:
     stop = stop or threading.Event()
 
@@ -403,15 +513,19 @@ async def download_one(
 
     try:
         dest_dir.mkdir(parents=True, exist_ok=True)
-        media = await resolver.resolve(
-            url, proxy=options.network.page_proxy, on_process_started=on_process_started, hints=options.hints
-        )
-        if stop.is_set():
+        media = await _look_up(url, options, stop, on_process_started)
+        if stop.is_set() or media is None:
             return DownloadResult(success=False)
         if title and media.title is None:
             media.title = title
         choice = resolver.choose(media, options.quality)
+        if options.sort_folders:
+            dest_dir = dest_dir / _type_folder(media, options.quality)
+            dest_dir.mkdir(exist_ok=True)
         target = _target_path(dest_dir, media, choice, options.quality)
+        # A new address for a half-downloaded file carries on into the same one.
+        if resume and media.kind == resolver.FILE and segmented.part_path(resume).exists():
+            target = resume
         if on_target is not None:
             on_target(target)
         if on_media is not None:

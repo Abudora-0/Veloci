@@ -49,6 +49,8 @@ Commands in (stdin, one JSON object per line):
   {"cmd": "cancel", "urls": ["..."]}
   {"cmd": "remove", "urls": ["..."], "forget": false}  # forget also drops history
   {"cmd": "preview", "urls": ["..."]}                  # images for finished files
+  {"cmd": "move", "url": "...", "where": "first"}       # in the queue: first, up or down
+  {"cmd": "relink", "url": "...", "new_url": "..."}     # a fresh address for the same file
   {"cmd": "list_videos"}
   {"cmd": "test_proxy"}
   {"cmd": "update_ytdlp"}                              # also checked once a day
@@ -70,6 +72,10 @@ Events out (stdout, one JSON object per line):
       "filesize", "qualities": [{"height", "filesize"}], "status"}
   {"event": "analyze_failed", "url", "error"}
   {"event": "download_started", "url"}
+  {"event": "queue", "urls"}  # waiting downloads, next one first
+  {"event": "moved", "url", "rank", "of"}
+  {"event": "relinked", "url", "new_url", "video": record}
+  {"event": "relink_failed", "url", "error"}
   {"event": "progress", "url", "percent", "speed", "eta", "downloaded", "total",
       "connections"?, "map"?}  # map: percent done of each stretch of the file
   {"event": "preview", "url", "path"}
@@ -103,13 +109,15 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from ctypes import wintypes
+from dataclasses import replace
 from pathlib import Path
+from urllib.parse import urlparse
 
 from veloci_engine.core import downloader, net, previews, queue_db, resolver, segmented, updater
 from veloci_engine.core.crawler import crawl_listing
-from veloci_engine.core.errors import explain
+from veloci_engine.core.errors import explain, looks_blocked
 from veloci_engine.core.hints import NONE as NO_HINTS
-from veloci_engine.core.hints import Hints
+from veloci_engine.core.hints import Hints, covers
 from veloci_engine.core.interpreter import YTDLP_PASSTHROUGH_FLAG
 from veloci_engine.core.probe import ProbeResult, probe_many
 from veloci_engine.core.process import kill_process_tree
@@ -160,7 +168,9 @@ class Engine:
         self._pending: dict[str, tuple[Path, str]] = {}
         self._active: dict[str, ActiveDownload] = {}
         self._scan_jobs: asyncio.Queue[str] = asyncio.Queue()
-        self._analyze_jobs: asyncio.Queue[str] = asyncio.Queue()
+        self._analyzing: set[asyncio.Task] = set()
+        self._looking: set[str] = set()  # links the Add window is still waiting on
+        self._unblocked: dict[str, str] = {}  # host -> the proxy that got through to it
         self._probe_jobs: asyncio.Queue[list[str]] = asyncio.Queue()
         # Downloads block a thread for their whole length, so they get their
         # own pool; sharing the default one would starve the stdin poller.
@@ -173,6 +183,8 @@ class Engine:
         self._hints: dict[str, Hints] = {}
         self._update_jobs: asyncio.Queue[bool] = asyncio.Queue()  # True: asked for
         self._update_checked = False
+        self._limiter = segmented.RateLimiter()  # one limit for everything running
+        self._logins: list[tuple[str, str, str]] = []  # (site, user, password), memory only
         # (url, what to make the preview from, video length)
         self._preview_jobs: asyncio.Queue[tuple[str, str | Path, float | None]] = asyncio.Queue()
 
@@ -187,16 +199,49 @@ class Engine:
 
     def handle_set_config(self, command: dict) -> None:
         self._concurrency = max(1, min(int(command.get("concurrency") or 4), MAX_DOWNLOAD_WORKERS))
+        # In MB/s; running downloads follow a change straight away.
+        self._limiter.rate = float(command.get("rate_limit") or 0) * 1024 * 1024 or None
+        self._logins = [(l["site"], l["user"], l["password"]) for l in command.get("logins") or []]
         self._options = downloader.Options(
             connections=max(1, min(int(command.get("connections") or 8), 32)),
-            rate_limit=float(command.get("rate_limit") or 0) or None,
+            limiter=self._limiter,
+            sharing=lambda: len(self._active),
             convert=bool(command.get("convert")),
             network=net.Network(command.get("proxy_url") or None, command.get("proxy_mode") or net.OFF),
+            sort_folders=bool(command.get("sort_folders")),
         )
         # The first config is the earliest moment the proxy is known.
         if not self._update_checked:
             self._update_checked = True
             self._update_jobs.put_nowait(False)
+
+    def _network_for(self, url: str) -> net.Network:
+        if proxy := self._unblocked.get(urlparse(url).hostname or ""):
+            return net.Network(proxy, net.PAGES)
+        return self._options.network
+
+    def _unblock(self, url: str, error: str) -> bool:
+        """Automatic mode: whether to try again, this time through a proxy."""
+        network = self._options.network
+        host = urlparse(url).hostname or ""
+        if network.mode != net.AUTO or not looks_blocked(error):
+            return False
+        # That proxy no longer gets through: go direct next time and look again.
+        if self._unblocked.pop(host, None):
+            return False
+        found = (network.proxy_url, "your proxy") if network.proxy_url else net.find_local_proxy()
+        if not found:
+            return False
+        self._unblocked[host], name = found
+        self.emit({"event": "unblocked", "url": url, "through": name})
+        return True
+
+    def _hints_for(self, url: str) -> Hints:
+        """What the browser said about a link, and any sign-in saved for its site."""
+        hints = self._hints.get(url, NO_HINTS)
+        host = urlparse(url).hostname or ""
+        login = next((login for login in self._logins if covers(login[0], host)), None)
+        return replace(hints, login=login) if login else hints
 
     def _remember_hints(self, hints: dict | None) -> None:
         for url, data in (hints or {}).items():
@@ -223,6 +268,7 @@ class Engine:
             if record.status in (queue_db.PAUSED, queue_db.QUEUED) and record.dest_dir and record.quality:
                 job = (Path(record.dest_dir), record.quality)
             self._pending.setdefault(url, job)
+        self._emit_queue()
 
     def handle_add(self, urls: list[str], dest_dir: str | None, quality: str | None) -> None:
         """List links without starting them."""
@@ -236,8 +282,43 @@ class Engine:
                 self.db.set_status(url, queue_db.QUEUED)
             records = self.db.get_records(urls)
         self.emit({"event": "video_list", "videos": self._records([records[u] for u in urls])})
-        if unknown := [u for u in urls if records[u].title is None]:
+        # A lookup already running will fill its row in when it finishes.
+        if unknown := [u for u in urls if records[u].title is None and u not in self._looking]:
             self._probe_jobs.put_nowait(unknown)
+
+    def handle_move(self, url: str, where: str) -> None:
+        line = self.db.in_queue_order(list(self._pending))
+        if url not in line:
+            return
+        here = line.index(url)
+        there = {"first": 0, "up": here - 1, "down": here + 1}[where]
+        line.insert(max(0, there), line.pop(here))
+        self.db.set_queue_order(line)
+        self.emit({"event": "moved", "url": url, "rank": line.index(url) + 1, "of": len(line)})
+        self._emit_queue()
+
+    def _emit_queue(self) -> None:
+        """The order the waiting downloads will start in."""
+        line = self.db.in_queue_order(list(self._pending))
+        self.emit({"event": "queue", "urls": [url for url in line if url in self._pending]})
+
+    def handle_relink(self, url: str, new_url: str, hints: dict | None) -> None:
+        """A fresh address for a download whose old one stopped working."""
+        record = self.db.get(url)
+        problem = None
+        if record is None or url in self._active or url in self._pending:
+            problem = "Pause the download first."
+        elif self.db.get(new_url):
+            problem = "That link is already in your list."
+        if problem:
+            self.emit({"event": "relink_failed", "url": url, "error": problem})
+            return
+        self.db.change_url(url, new_url)
+        previews.move(url, new_url)
+        self._hints.pop(url, None)
+        self._remember_hints(hints)
+        video = self._records([self.db.get(new_url)])[0]
+        self.emit({"event": "relinked", "url": url, "new_url": new_url, "video": video})
 
     def handle_preview(self, urls: list[str]) -> None:
         for record in self.db.get_records(urls).values():
@@ -256,10 +337,12 @@ class Engine:
             return
         for url in urls:
             self._stop_one(url, "paused")
+        self._emit_queue()
 
     def handle_cancel(self, urls: list[str]) -> None:
         for url in urls:
             self._stop_one(url, "cancelled")
+        self._emit_queue()
 
     def _stop_one(self, url: str, reason: str) -> None:
         download = self._active.get(url)
@@ -309,7 +392,11 @@ class Engine:
             await self._scan_jobs.put(command["url"])
         elif cmd in ("analyze", "test_proxy"):
             self._remember_hints(command.get("hints"))
-            await self._analyze_jobs.put(command.get("url") if cmd == "analyze" else "")
+            # Its own task, so a slow site doesn't hold up the next link.
+            job = self.analyze(command["url"]) if cmd == "analyze" else self._test_proxy()
+            task = asyncio.create_task(job)
+            self._analyzing.add(task)
+            task.add_done_callback(self._analyzing.discard)
         elif cmd == "download":
             self._remember_hints(command.get("hints"))
             self.handle_download(
@@ -318,6 +405,10 @@ class Engine:
         elif cmd == "add":
             self._remember_hints(command.get("hints"))
             self.handle_add(command["urls"], command.get("dest_dir"), command.get("quality"))
+        elif cmd == "move":
+            self.handle_move(command["url"], command["where"])
+        elif cmd == "relink":
+            self.handle_relink(command["url"], command["new_url"], command.get("hints"))
         elif cmd == "preview":
             self.handle_preview(command["urls"])
         elif cmd == "pause":
@@ -366,47 +457,61 @@ class Engine:
         if unknown:
             await self._probe_jobs.put(unknown)
 
-    async def analyze_worker(self) -> None:
-        while True:
-            url = await self._analyze_jobs.get()
-            if not url:
-                await self._test_proxy()
-                continue
-            try:
-                media = await resolver.resolve(
-                    url, proxy=self._options.network.page_proxy, hints=self._hints.get(url, NO_HINTS)
-                )
-                choice = resolver.choose(media, "best")
-            except Exception as exc:
-                self.emit({"event": "analyze_failed", "url": url, "error": explain(str(exc))[0]})
-                continue
-            record = self.db.get(url)
-            self._analyzed[url] = (media.title, media.duration, choice.filesize, media.thumbnail)
-            self.emit(
-                {
-                    "event": "analyzed",
-                    "url": url,
-                    "kind": media.kind,
-                    "title": media.title,
-                    "duration": media.duration,
-                    "thumbnail": media.thumbnail,
-                    "filesize": choice.filesize,
-                    "qualities": media.qualities(),
-                    "status": record.status if record else None,
-                }
-            )
+    async def analyze(self, url: str) -> None:
+        self._looking.add(url)
+        try:
+            while True:
+                try:
+                    media = await resolver.look_up(
+                        url, proxy=self._network_for(url).page_proxy, hints=self._hints_for(url)
+                    )
+                    break
+                except Exception as exc:
+                    if not self._unblock(url, str(exc)):
+                        raise
+            choice = resolver.choose(media, "best")
+        except Exception as exc:
+            self.emit({"event": "analyze_failed", "url": url, "error": explain(str(exc))[0]})
+            return
+        finally:
+            self._looking.discard(url)
+        record = self.db.get(url)
+        found = (media.title, media.duration, choice.filesize, media.thumbnail)
+        self._analyzed[url] = found
+        # "Download" was pressed while this was still running.
+        if record and record.title is None:
+            self.db.set_metadata(url, *found)
+            fields = dict(zip(("title", "duration", "filesize", "thumbnail"), found))
+            self.emit({"event": "metadata", "url": url, **fields})
+        self.emit(
+            {
+                "event": "analyzed",
+                "url": url,
+                "kind": media.kind,
+                "title": media.title,
+                "duration": media.duration,
+                "thumbnail": media.thumbnail,
+                "filesize": choice.filesize,
+                "qualities": media.qualities(),
+                "count": len(media.formats) if media.kind == resolver.GALLERY else 1,
+                "status": record.status if record else None,
+            }
+        )
 
     async def _test_proxy(self) -> None:
-        proxy = self._options.network.proxy_url
+        proxy, name = self._options.network.proxy_url, "Proxy"
+        if not proxy and (found := net.find_local_proxy()):
+            proxy, name = found
 
         def check() -> str:
             started = time.monotonic()
             with net.client(proxy, timeout=10.0) as client:
                 client.get("https://example.com").raise_for_status()
-            return f"Proxy works ({(time.monotonic() - started) * 1000:.0f} ms)."
+            return f"{name} works ({(time.monotonic() - started) * 1000:.0f} ms)."
 
         if not proxy:
-            self.emit({"event": "proxy_test", "ok": False, "message": "Enter a proxy address first."})
+            message = "No proxy program is running on this PC, and no address is entered."
+            self.emit({"event": "proxy_test", "ok": False, "message": message})
             return
         try:
             message = await asyncio.get_running_loop().run_in_executor(None, check)
@@ -460,7 +565,10 @@ class Engine:
 
             try:
                 await probe_many(
-                    urls, proxy=self._options.network.page_proxy, on_result=on_result, hints=self._hints
+                    urls,
+                    proxy=self._options.network.page_proxy,
+                    on_result=on_result,
+                    hints={url: self._hints_for(url) for url in urls},
                 )
             except Exception as exc:
                 # Every worker shares main()'s single gather(), so an uncaught
@@ -488,9 +596,10 @@ class Engine:
                 await asyncio.sleep(_POLL_INTERVAL_SECONDS)
                 continue
 
-            url = next(iter(self._pending))
+            url = next(url for url in self.db.in_queue_order(list(self._pending)) if url in self._pending)
             dest_dir, quality = self._pending.pop(url)
             download = self._active[url] = ActiveDownload()
+            self._emit_queue()
             try:
                 await self._run_and_record(url, dest_dir, quality, download)
             except Exception as exc:
@@ -545,9 +654,11 @@ class Engine:
             self.db.set_target(url, str(target))
 
         options = downloader.Options(
-            **{**vars(self._options), "quality": quality, "hints": self._hints.get(url, NO_HINTS)}
+            **{**vars(self._options), "quality": quality, "hints": self._hints_for(url)}
         )
-        for delay in (*_RETRY_DELAYS_SECONDS, None):
+        delays = list(_RETRY_DELAYS_SECONDS)
+        while True:
+            options.network = self._network_for(url)
             result = await downloader.download_one(
                 url,
                 dest_dir,
@@ -559,9 +670,15 @@ class Engine:
                 on_process_started=download.attach,
                 on_target=on_target,
                 on_media=on_media,
+                resume=Path(record.dest_path) if record and record.dest_path else None,
             )
-            if result.success or download.stop or delay is None or not explain(result.error or "")[1]:
+            if result.success or download.stop:
                 break
+            if self._unblock(url, result.error or ""):
+                continue
+            if not delays or not explain(result.error or "")[1]:
+                break
+            delay = delays.pop(0)
             # Partial files are kept, so a retry carries on where it left off.
             for _ in range(int(delay / _POLL_INTERVAL_SECONDS)):
                 if download.stop:
@@ -690,7 +807,6 @@ async def main() -> None:
     await asyncio.gather(
         dispatch_loop(engine),
         engine.scan_worker(),
-        engine.analyze_worker(),
         engine.probe_worker(),
         engine.update_worker(),
         engine.preview_worker(),
@@ -700,6 +816,7 @@ async def main() -> None:
 
 
 if __name__ == "__main__":
+    net.prefer_ipv4()
     # A frozen build has no separate python.exe/yt-dlp.exe to hand work off
     # to -- yt_dlp is already one of this package's own dependencies, so
     # interpreter.py's yt_dlp_command() has downloader.py/probe.py re-invoke

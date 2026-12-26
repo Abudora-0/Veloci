@@ -7,12 +7,13 @@ slow connection only holds up its own chunk. Progress is saved next to the
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import threading
 import time
 from pathlib import Path
-from typing import Callable
+from typing import Callable, Iterator
 
 import httpx
 
@@ -32,18 +33,32 @@ class Stopped(Exception):
     """The caller asked to pause or cancel."""
 
 
-class _RateLimiter:
-    def __init__(self, bytes_per_second: float | None) -> None:
-        self._rate = bytes_per_second
+class RateLimiter:
+    """One speed limit, shared by every download that asks it."""
+
+    def __init__(self, bytes_per_second: float | None = None) -> None:
+        self.rate = bytes_per_second
+        self._lent = 0.0
         self._lock = threading.Lock()
         self._ready_at = time.monotonic()
 
+    @contextlib.contextmanager
+    def lend(self, sharers: int) -> Iterator[float | None]:
+        """An equal part of the limit, for a download in a process of its own."""
+        part = self.rate / max(1, sharers) if self.rate else 0.0
+        self._lent += part
+        try:
+            yield part or None
+        finally:
+            self._lent -= part
+
     def wait(self, size: int, stop: threading.Event) -> None:
-        if not self._rate:
+        if not self.rate:
             return
         with self._lock:
             now = time.monotonic()
-            self._ready_at = max(self._ready_at, now) + size / self._rate
+            rate = max(self.rate - self._lent, self.rate / 10)
+            self._ready_at = max(self._ready_at, now) + size / rate
             delay = self._ready_at - now
         if delay > 0:
             stop.wait(delay)
@@ -140,17 +155,18 @@ def download(
     headers: dict | None = None,
     proxy: str | None = None,
     connections: int = 8,
-    rate_limit: float | None = None,
+    limiter: RateLimiter | None = None,
     stop: threading.Event | None = None,
     on_progress: ProgressCallback | None = None,
     cookies: httpx.Cookies | None = None,
+    auth: httpx.Auth | None = None,
 ) -> None:
     """Download url to target. Blocking; raises Stopped or an httpx/OS error."""
     stop = stop or threading.Event()
     headers = {**net.DEFAULT_HEADERS, **(headers or {})}
-    limiter = _RateLimiter(rate_limit)
+    limiter = limiter or RateLimiter()
 
-    with net.client(proxy, timeout=_TIMEOUT_SECONDS, cookies=cookies) as client:
+    with net.client(proxy, timeout=_TIMEOUT_SECONDS, cookies=cookies, auth=auth) as client:
         size, ranged, _ = inspect(client, url, headers)
         if target.exists() and size is not None and target.stat().st_size == size:
             return
@@ -175,7 +191,7 @@ def _ranged(
     headers: dict,
     size: int,
     connections: int,
-    limiter: _RateLimiter,
+    limiter: RateLimiter,
     stop: threading.Event,
     on_progress: ProgressCallback | None,
 ) -> None:
@@ -216,7 +232,7 @@ def _run_round(
     pending: list[list[int]],
     headers: dict,
     connections: int,
-    limiter: _RateLimiter,
+    limiter: RateLimiter,
     stop: threading.Event,
     progress: _Progress,
 ) -> list[BaseException]:
@@ -303,7 +319,7 @@ def _single_stream(
     target: Path,
     headers: dict,
     size: int | None,
-    limiter: _RateLimiter,
+    limiter: RateLimiter,
     stop: threading.Event,
     on_progress: ProgressCallback | None,
 ) -> None:

@@ -7,9 +7,12 @@ per-quality files (page_meta.py); otherwise yt-dlp extracts it.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
+import mimetypes
 import re
 import tempfile
+import time
 from dataclasses import dataclass, field, replace
 from pathlib import Path, PurePosixPath
 from typing import Callable
@@ -17,7 +20,7 @@ from urllib.parse import unquote, urlparse
 
 import httpx
 
-from veloci_engine.core import net, segmented
+from veloci_engine.core import gallery, net, segmented
 from veloci_engine.core.hints import NONE as NO_HINTS
 from veloci_engine.core.hints import Hints
 from veloci_engine.core.interpreter import subprocess_env, yt_dlp_command
@@ -26,6 +29,7 @@ from veloci_engine.core.process import NO_WINDOW_KWARGS, kill_process_tree
 
 VIDEO = "video"
 FILE = "file"
+GALLERY = "gallery"  # several photos or clips from one post
 
 _EXTRACT_TIMEOUT_SECONDS = 90.0
 # In-page ad banners and muted previews that the generic extractor picks up.
@@ -34,6 +38,21 @@ _MIN_DURATION = 20
 _PLAYLIST_TYPES = ("mpegurl", "dash+xml")
 _BLOCKED = re.compile(r"403|cloudflare|challenge|impersonat", re.IGNORECASE)
 _NOTHING_FOUND = re.compile(r"unsupported url|no downloadable video|no video formats|unable to extract", re.IGNORECASE)
+
+# Pages yt-dlp knows well: fetching them first only costs time.
+_KNOWN_SITES = {
+    "youtube.com", "youtu.be", "instagram.com", "tiktok.com", "vm.tiktok.com", "twitter.com", "x.com",
+    "reddit.com", "old.reddit.com", "v.redd.it", "facebook.com", "fb.watch", "vimeo.com",
+    "dailymotion.com", "twitch.tv", "soundcloud.com", "pinterest.com", "pin.it",
+}
+_YOUTUBE = {"youtube.com", "youtu.be", "music.youtube.com"}
+# This client needs no JavaScript challenge, which makes the lookup about three
+# times faster. The full lookup follows if it comes back short.
+_QUICK_YOUTUBE = "youtube:player_client=visionos;skip=hls;player_skip=configs"
+
+_LOOKUP_KEPT_SECONDS = 600.0
+# url -> (when, proxy, hints, lookup), for the download that follows the Add window
+_lookups: dict[str, tuple[float, str | None, Hints, asyncio.Task]] = {}
 
 
 class ResolveError(Exception):
@@ -140,10 +159,15 @@ def _filename_from_headers(url: str, headers: httpx.Headers) -> str:
     return name or "download"
 
 
+def _site(url: str) -> str:
+    host = urlparse(url).hostname or ""
+    return host.removeprefix("www.").removeprefix("m.")
+
+
 def _sniff_file(url: str, proxy: str | None, hints: Hints) -> Media | None:
     """A Media for a plain file url, or None if it's a page or a playlist."""
     try:
-        with net.client(proxy, timeout=15.0, cookies=hints.jar()) as client:
+        with net.client(proxy, timeout=15.0, cookies=hints.jar(), auth=hints.auth()) as client:
             size, _, headers = segmented.inspect(client, url, hints.headers())
     except (httpx.HTTPError, httpx.InvalidURL):
         return None  # let yt-dlp try; some sites reject range requests on pages
@@ -153,6 +177,8 @@ def _sniff_file(url: str, proxy: str | None, hints: Hints) -> Media | None:
     if urlparse(url).path.lower().endswith((".m3u8", ".mpd", ".html", ".php")):
         return None
     name = hints.filename or _filename_from_headers(url, headers)
+    if not PurePosixPath(name).suffix:
+        name += mimetypes.guess_extension(content_type.split(";")[0].strip()) or ""
     ext = PurePosixPath(name).suffix.lstrip(".") or "bin"
     return Media(
         url=url,
@@ -263,6 +289,23 @@ async def _run_extractor(
         raise ResolveError("no downloadable video found on this page") from exc
 
 
+async def _extract_info(
+    url: str,
+    args: list[str],
+    on_process_started: Callable[[asyncio.subprocess.Process], None] | None,
+) -> dict:
+    try:
+        return await _run_extractor(url, args, on_process_started)
+    except ResolveError as failure:
+        if not _BLOCKED.search(str(failure)):
+            raise
+        # Some sites only answer something that looks like a real browser.
+        try:
+            return await _run_extractor(url, [*args, "--impersonate", "chrome"], on_process_started)
+        except ResolveError:
+            raise failure from None
+
+
 async def _extract(
     url: str,
     proxy: str | None,
@@ -271,16 +314,15 @@ async def _extract(
 ) -> Media:
     with tempfile.TemporaryDirectory() as tmp:
         args = [*net.yt_dlp_proxy_args(proxy), *hints.yt_dlp_args(Path(tmp))]
-        try:
-            info = await _run_extractor(url, args, on_process_started)
-        except ResolveError as failure:
-            if not _BLOCKED.search(str(failure)):
-                raise
-            # Some sites only answer something that looks like a real browser.
-            try:
-                info = await _run_extractor(url, [*args, "--impersonate", "chrome"], on_process_started)
-            except ResolveError:
-                raise failure from None
+        info = None
+        # Signed-in requests are left to the clients that accept cookies.
+        if _site(url) in _YOUTUBE and not hints.cookies:
+            with contextlib.suppress(ResolveError):
+                quick = await _run_extractor(url, [*args, "--extractor-args", _QUICK_YOUTUBE], on_process_started)
+                if any((f.height or 0) > 360 for f in _formats(quick)):
+                    info = quick
+        if info is None:
+            info = await _extract_info(url, args, on_process_started)
 
     return Media(
         url=url,
@@ -290,6 +332,57 @@ async def _extract(
         formats=_formats(info),
         info=info,
     )
+
+
+def _from_post(url: str, post: gallery.Post) -> Media:
+    formats = [Format(url=i.url, ext=i.ext, headers=i.headers) for i in post.items]
+    pictures = [i.url for i in post.items if i.ext in gallery.IMAGE_EXTENSIONS]
+    single = post.items[0] if len(post.items) == 1 else None
+    return Media(
+        url=url,
+        kind=FILE if single else GALLERY,
+        title=f"{post.title}.{single.ext}" if single else post.title,
+        thumbnail=pictures[0] if pictures else None,
+        formats=formats,
+    )
+
+
+async def _from_social(
+    url: str,
+    proxy: str | None,
+    on_process_started: Callable[[asyncio.subprocess.Process], None] | None,
+    hints: Hints,
+) -> Media:
+    """A post can hold a video, photos or both. gallery-dl sees all of them;
+    yt-dlp offers the qualities of a single video."""
+    post, failure = None, None
+
+    async def look_for_files() -> None:
+        nonlocal post, failure
+        try:
+            post = await gallery.extract(url, proxy=proxy, hints=hints, on_process_started=on_process_started)
+        except gallery.GalleryError as exc:
+            failure = exc
+
+    video_link = gallery.is_video_link(url)
+    if not video_link:
+        await look_for_files()
+        if post and (post.has_photos or len(post.items) > 1):
+            return _from_post(url, post)
+    try:
+        return await _extract(url, proxy, on_process_started, hints)
+    except ResolveError as no_video:
+        if video_link:
+            await look_for_files()
+        if post is None:
+            loop = asyncio.get_running_loop()
+            post = await loop.run_in_executor(None, gallery.instagram_photo, url, proxy)
+        if post:
+            return _from_post(url, post)
+        # For a photo post, what stopped gallery-dl is the useful reason.
+        if failure and not video_link:
+            raise ResolveError(str(failure)) from no_video
+        raise
 
 
 async def _from_page_sources(
@@ -315,6 +408,26 @@ async def _from_page_sources(
     return None
 
 
+def look_up(url: str, *, proxy: str | None, hints: Hints) -> asyncio.Task:
+    """resolve() for the Add window, kept so the download doesn't repeat it."""
+    now = time.monotonic()
+    for old in [u for u, (when, *_) in _lookups.items() if now - when > _LOOKUP_KEPT_SECONDS]:
+        del _lookups[old]
+    task = asyncio.create_task(resolve(url, proxy=proxy, hints=hints))
+    _lookups[url] = (now, proxy, hints, task)
+    return task
+
+
+def claim(url: str, proxy: str | None, hints: Hints) -> asyncio.Task | None:
+    """The Add window's lookup, once, if it still applies. A retry looks again."""
+    kept = _lookups.pop(url, None)
+    if kept is None:
+        return None
+    when, kept_proxy, kept_hints, task = kept
+    stale = time.monotonic() - when > _LOOKUP_KEPT_SECONDS
+    return None if stale or (kept_proxy, kept_hints) != (proxy, hints) else task
+
+
 async def resolve(
     url: str,
     *,
@@ -323,9 +436,16 @@ async def resolve(
     hints: Hints = NO_HINTS,
 ) -> Media:
     loop = asyncio.get_running_loop()
-    media = await loop.run_in_executor(None, _sniff_file, url, proxy, hints)
-    if media is None:
-        media = await loop.run_in_executor(None, _from_page_links, url, proxy, hints)
+    if gallery.handles(url):
+        media = await _from_social(url, proxy, on_process_started, hints)
+        if hints.title and media.kind == VIDEO:
+            media.title = hints.title
+        return media
+    media = None
+    if _site(url) not in _KNOWN_SITES:
+        media = await loop.run_in_executor(None, _sniff_file, url, proxy, hints)
+        if media is None:
+            media = await loop.run_in_executor(None, _from_page_links, url, proxy, hints)
     if media is None:
         try:
             media = await _extract(url, proxy, on_process_started, hints)
