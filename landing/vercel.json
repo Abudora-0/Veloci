@@ -5,12 +5,12 @@
   "redirects": [
     {
       "source": "/download",
-      "destination": "https://github.com/Abudora-0/Veloci/releases/download/v0.3.0/Veloci_0.3.0_x64-setup.exe",
+      "destination": "https://github.com/Abudora-0/Veloci/releases/download/v0.4.0/Veloci_0.4.0_x64-setup.exe",
       "permanent": false
     },
     {
       "source": "/download/msi",
-      "destination": "https://github.com/Abudora-0/Veloci/releases/download/v0.3.0/Veloci_0.3.0_x64_en-US.msi",
+      "destination": "https://github.com/Abudora-0/Veloci/releases/download/v0.4.0/Veloci_0.4.0_x64_en-US.msi",
       "permanent": false
     }
   ]

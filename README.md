@@ -47,26 +47,35 @@ A few listing page templates have a tuned extractor; any other site gets a gener
 - Scan a listing page, or a range such as `1-20`, and download everything on it.
 - Large files are split across up to 32 connections and resume after a pause or restart. The details panel shows which parts have arrived. Streams (HLS, DASH) download several fragments at once.
 - The scheduler starts waiting downloads at a set time on the days you choose and pauses them again later. Veloci can start with Windows for this.
-- Use an HTTP or SOCKS5 proxy just to open a blocked site and download the files directly, or route everything through it.
+- Videos and photos from Instagram, TikTok, X, Pinterest and other social sites. A post with several pictures goes into its own folder.
+- When a site looks blocked, Veloci goes through a proxy by itself, or you can route chosen traffic through one.
+- When the queue finishes it can shut down, sleep, hibernate or close. Each download can also open a "Download complete" window.
+- Stays in the tray when closed, can watch the clipboard for links, sorts files into folders by type and takes numbered batches such as `photo[001-020].jpg`.
 - Veloci takes the closest quality the site offers, so a 480p request does not download the original first. Converting with ffmpeg is an opt-in for sites that only offer one large file. "Sound only" keeps just the audio.
 - Finished downloads are remembered, so a new scan does not queue them again. "Remove from list" keeps that history; "Forget" clears it.
 - Failures say what went wrong, and passing network errors are retried automatically.
 - Light and dark themes, following Windows or fixed.
-- A browser extension takes over browser downloads, spots videos on pages and grabs files from whole sites.
+- Move waiting downloads up or down the queue, set one speed limit for all of them, and give a download a new link when the old one expires, keeping what is already on disk.
+- Saved site logins, with the password encrypted by Windows and sent only to that site.
+- A short setup guide on first start.
+- A browser extension takes over browser downloads, puts a Download button on videos, adds "Download with Veloci" to the right-click menu and grabs files from whole sites.
 - The video site support (yt-dlp) updates itself once a day, verified against the published checksum.
 
 ### Browser extension
 
-1. Open Veloci once. It registers itself with Chrome and Edge for your Windows user.
-2. Open `chrome://extensions` or `edge://extensions` and turn on **Developer mode**.
-3. In Veloci, go to **Settings > Browser extension** and press **Open the extension folder**.
-4. Back in the browser, choose **Load unpacked** and select that folder. After updating Veloci, press **Reload** there.
+In Veloci, go to **Settings > Browser extension** (or follow the setup guide) and press **Set up** next to your browser. Veloci opens the browser and copies the address of its extensions page:
+
+1. Paste the address and press Enter.
+2. Turn on **Developer mode**.
+3. Drag Veloci's extension folder onto the page, or choose **Load unpacked** and select it.
+
+Veloci shows when the extension has connected. Later updates of the app reload the extension by themselves. Browsers do not let another program add an extension from disk, so these three steps cannot be skipped.
 
 What it does:
 
 - It takes over downloads of the file types you choose. A small window asks whether to download now, later, or in the browser; you can turn it off, or skip it for some file types. Hold **Alt** while clicking to keep one in the browser. If the app cannot be reached, the browser downloads the file as usual.
-- Players get a video button with a quality menu, plus a list of the video and audio a page has loaded in the toolbar popup.
-- Right-click a link, video or page to send it, or collect every link on a page.
+- Videos get a **Download this video** button with a quality menu. On a feed it picks the post the video belongs to. The toolbar popup lists the video and audio a page has loaded.
+- Right-click a video, picture, link or page and choose **Download with Veloci**, or select text to collect the links in it.
 - The site grabber scans a page and, if you like, the pages it links to (up to two levels), then lets you filter and pick files.
 - You can set file types, minimum size, sites to leave alone, quality, whether downloads start at once, and whether cookies are shared.
 
@@ -78,12 +87,17 @@ The registration is `HKCU\Software\Google\Chrome\NativeMessagingHosts\com.veloci
 
 ### Using a proxy
 
-Veloci does not provide a proxy or VPN. Enter the address of one you have under Settings, for example `socks5://127.0.0.1:40000` or `http://host:port`, and choose:
+Veloci does not provide a proxy or VPN. By default it connects directly and, only when a site looks blocked, tries again through the address under **Settings > Proxy**. With no address there, it uses Cloudflare WARP, Tor, v2rayN, Clash or NekoRay if one of them is running on the PC.
 
-- To open sites, then download directly: pages and video information go through the proxy, files do not. If a direct download fails, Veloci tries it once more through the proxy.
-- For everything: all traffic goes through the proxy.
+[Cloudflare WARP](https://one.one.one.one) is free. To run it as a local proxy that only Veloci uses, install it and then, in PowerShell:
 
-This affects Veloci only, not the rest of the system.
+```powershell
+warp-cli registration new
+warp-cli mode proxy
+warp-cli connect
+```
+
+Settings also has "To open sites, then download directly", "For everything" and "Never". This affects Veloci only, not the rest of the system.
 
 ## How it works
 
@@ -101,7 +115,7 @@ Veloci is two programs. The window is a Tauri app, and the downloading is done b
 
 ## Install
 
-[Download the installer](https://velocii.vercel.app/download) (58 MB) or the [MSI package](https://velocii.vercel.app/download/msi) (75 MB). It is not code signed, so SmartScreen may warn you the first time: choose More info, then Run anyway. Veloci needs 64-bit Windows. Sites that send picture and sound separately also need [ffmpeg](https://ffmpeg.org/) on your `PATH`.
+[Download the installer](https://velocii.vercel.app/download) (64 MB) or the [MSI package](https://velocii.vercel.app/download/msi) (83 MB). It is not code signed, so SmartScreen may warn you the first time: choose More info, then Run anyway. Veloci needs 64-bit Windows. Sites that send picture and sound separately also need [ffmpeg](https://ffmpeg.org/) on your `PATH`.
 
 ## Tech stack
 
@@ -172,3 +186,5 @@ Bug reports, ideas and pull requests are welcome. [CONTRIBUTING.md](CONTRIBUTING
 ## License
 
 Released under the [MIT License](LICENSE).
+
+The installer also carries these programs under their own licenses: [yt-dlp](https://github.com/yt-dlp/yt-dlp) (Unlicense), [Deno](https://github.com/denoland/deno) (MIT) and [gallery-dl](https://github.com/mikf/gallery-dl) (GPL-2.0, run as a separate program, its license is in the engine folder).

@@ -51,7 +51,7 @@
 <ol>
 <li><a href="/download">Download the installer</a> and open it. An <a href="/download/msi">MSI package</a> is also available.</li>
 <li>If SmartScreen appears, choose <strong>More info</strong>, then <strong>Run anyway</strong>. The installer is not signed yet.</li>
-<li>Open Veloci once, so it can register itself with Chrome and Edge.</li>
+<li>Open Veloci. A short guide asks where to save, helps you add the browser extension and checks for a proxy.</li>
 </ol>
 <p>Veloci needs 64-bit Windows. Python and the video tools it uses are included.</p>
 <h3 id="install-add-ffmpeg">Add ffmpeg</h3>
@@ -64,7 +64,7 @@
 <li>Check the title and size, then pick a quality and a folder.</li>
 <li>Choose <strong>Download</strong>, or <strong>Download later</strong> to leave it for the scheduler.</li>
 </ol>
-<p>Several links in one paste are added together.</p>
+<p>Several links in one paste are added together, and numbered files can be written as <code>photo[001-020].jpg</code>. Sites that ask for a user name and password can be saved under <strong>Settings > Site logins</strong>. The password is encrypted by Windows and sent only to that site.</p>
 <h3 id="your-first-download-quality">Quality</h3>
 <p>Veloci takes the closest version the site offers, so asking for 480p does not fetch the original first. <strong>Sound only</strong> keeps just the audio.</p>
 <p>Some sites offer one large file and nothing smaller. Turn on <strong>Convert when the site has nothing that small</strong> to have it made smaller after the download. This is slow, because the large file comes first.</p>
@@ -83,10 +83,14 @@
 <tbody>
 <tr><td>Connections per file</td><td>How many parts, from 1 to 32</td></tr>
 <tr><td>Downloads at once</td><td>How many files at the same time, from 1 to 16</td></tr>
-<tr><td>Speed limit for each download</td><td>In MB/s, so the rest of the house can use the internet</td></tr>
+<tr><td>Speed limit</td><td>In MB/s for all downloads together, so the rest of the house can use the internet</td></tr>
 </tbody>
 </table></div>
 <p>More connections are not always faster. Some servers limit them, and a few refuse. If a site gives errors, try 4 or 8.</p>
+<h3 id="pause-resume-and-speed-queue">The queue</h3>
+<p>Right-click a waiting download to move it up, down or to the front. <strong>When finished</strong>, at the bottom of the window, can close Veloci, or put the PC to sleep, hibernate or shut it down once everything is done.</p>
+<h3 id="pause-resume-and-speed-new-link">A link that expired</h3>
+<p>Right-click a paused or failed download and choose <strong>Change link</strong>. Paste the new address, or click the download on the site again while that window is open. What was already downloaded is kept.</p>
 </section>
 <section id="schedule-downloads">
 <h2>Schedule downloads</h2>
@@ -95,19 +99,19 @@
 </section>
 <section id="browser-extension">
 <h2>Browser extension</h2>
-<p>The extension for Chrome and Edge is part of the app.</p>
+<p>The extension for Chrome, Edge and Brave is part of the app.</p>
 <h3 id="browser-extension-add-it">Add it</h3>
 <ol>
-<li>Open <code>chrome://extensions</code> or <code>edge://extensions</code> and turn on <strong>Developer mode</strong>.</li>
-<li>In Veloci, go to <strong>Settings > Browser extension</strong> and press <strong>Open the extension folder</strong>.</li>
-<li>In the browser, choose <strong>Load unpacked</strong> and select that folder.</li>
+<li>In Veloci, go to <strong>Settings > Browser extension</strong> and press <strong>Set up</strong> next to your browser. It opens the browser and copies the address of its extensions page.</li>
+<li>Paste the address, press Enter and turn on <strong>Developer mode</strong>.</li>
+<li>Drag Veloci's extension folder onto the page, or choose <strong>Load unpacked</strong> and select it.</li>
 </ol>
-<p>After you update Veloci, press <strong>Reload</strong> on the extension.</p>
+<p>Veloci shows when the extension has connected. After later updates of the app, the extension reloads by itself. If you used the extension from an older version, press <strong>Reload</strong> on it once.</p>
 <h3 id="browser-extension-what-it-does">What it does</h3>
 <ul>
 <li><strong>Takes over downloads</strong> of the file types you choose. A small window asks whether to download now, later, or in the browser. You can turn the question off.</li>
-<li><strong>Shows a button on video players</strong> with a quality menu. The toolbar popup lists video and audio the page has loaded.</li>
-<li><strong>Adds right-click items</strong> to send a link, video or page, or to collect every link on a page.</li>
+<li><strong>Shows a Download this video button</strong> with a quality menu. On a feed it picks the post the video belongs to. The toolbar popup lists video and audio the page has loaded.</li>
+<li><strong>Adds Download with Veloci</strong> to the right-click menu for videos, pictures, links and pages. Select text to collect the links in it.</li>
 <li><strong>Grabs files from a site.</strong> It scans a page and, if you like, the pages it links to, up to two levels. Then you filter and pick.</li>
 </ul>
 <p>Hold <kbd>Alt</kbd> while clicking a link to keep that one in the browser. If Veloci cannot be reached, the browser downloads the file as usual.</p>
@@ -116,10 +120,16 @@
 </section>
 <section id="use-a-proxy">
 <h2>Use a proxy</h2>
-<p>Veloci does not come with a proxy or VPN. If you have one, enter its address in Settings, for example <code>socks5://127.0.0.1:40000</code> or <code>http://host:port</code>, and press <strong>Test proxy</strong>.</p>
+<p>Veloci does not come with a proxy or VPN. By default it connects directly, and when a site looks blocked it tries again through a proxy running on your PC: Cloudflare WARP, Tor, v2rayN, Clash or NekoRay. You can also enter an address in Settings, for example <code>socks5://127.0.0.1:40000</code> or <code>http://host:port</code>, and press <strong>Test proxy</strong>.</p>
+<p><a href="https://one.one.one.one">Cloudflare WARP</a> is free. Install it, then run these in PowerShell so that only Veloci uses it:</p>
+<pre><code>warp-cli registration new
+warp-cli mode proxy
+warp-cli connect</code></pre>
 <div class="docs-table"><table>
 <thead><tr><th scope="col">Choice</th><th scope="col">What goes through the proxy</th></tr></thead>
 <tbody>
+<tr><td>Automatically, when a site is blocked</td><td>Only what would not load directly</td></tr>
+<tr><td>Never</td><td>Nothing</td></tr>
 <tr><td>To open sites, then download directly</td><td>Pages and video information. Files come directly at full speed. If that fails, Veloci tries once more through the proxy.</td></tr>
 <tr><td>For everything</td><td>All traffic from Veloci</td></tr>
 </tbody>

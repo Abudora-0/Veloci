@@ -36,6 +36,8 @@
 - 可以选择视频清晰度，或只保留声音。
 - 支持定时和代理。
 - 提供 Chrome 和 Edge 扩展。
+- 下载 Instagram、TikTok 和 X 的视频与图片。
+- 视频上显示下载按钮，右键菜单中有 Download with Veloci。
 
 ## 工作原理
 

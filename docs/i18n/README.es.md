@@ -36,6 +36,8 @@ Pega un enlace y Veloci descarga el archivo. Tras una pausa o un reinicio sigue 
 - Elige la calidad del vídeo o quédate solo con el sonido.
 - Programación horaria y proxy.
 - Extensión para Chrome y Edge.
+- Vídeos y fotos de Instagram, TikTok y X.
+- Botón de descarga sobre los vídeos y «Download with Veloci» en el menú del botón derecho.
 
 ## Cómo funciona
 
