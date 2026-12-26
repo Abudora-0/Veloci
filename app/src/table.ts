@@ -15,7 +15,7 @@ import {
   NO_PROGRESS,
 } from "./downloads";
 import { $, fire, plural } from "./engine";
-import { formatBytes, formatDuration, parseHumanBytes } from "./format";
+import { formatBytes, formatDuration, ordinal, parseHumanBytes } from "./format";
 import { ICONS } from "./icons";
 
 export type Filter = "all" | "unfinished" | "finished" | "failed" | Category;
@@ -113,7 +113,7 @@ function fillThumb(box: HTMLElement, download: Download, image: string) {
 
 export function progressText(download: Download): string {
   const percent = download.percent == null ? "" : `${Math.floor(download.percent)}%`;
-  if (download.waiting) return "Waiting for a free slot";
+  if (download.waiting) return download.place ? `Waiting, ${ordinal(download.place)} in line` : "Waiting for a free slot";
   switch (download.status) {
     case "downloading":
       if (download.downloaded == null) return "Starting";

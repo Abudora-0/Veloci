@@ -1,12 +1,14 @@
 // The Settings window. Changes apply straight away.
 
 import { invoke } from "@tauri-apps/api/core";
-import { openPath } from "@tauri-apps/plugin-opener";
 
 import { downloadDir } from "./actions";
 import { pickFolder } from "./add";
 import { initCustomSelect, initNumberStepper, showToast } from "./controls";
 import { $, fire } from "./engine";
+import { extensionSetup } from "./extension";
+import { openSetup } from "./setup";
+import { renderLogins } from "./logins";
 import { engineConfig, ProxyMode, saveSettings, settings, Theme } from "./settings";
 
 const dialog = $<HTMLDialogElement>("#settings-dialog");
@@ -20,7 +22,12 @@ const proxyMode = $<HTMLSelectElement>("#proxy-mode");
 const proxyUrl = $<HTMLInputElement>("#proxy-url");
 const theme = $<HTMLSelectElement>("#theme");
 const autostart = $<HTMLInputElement>("#autostart");
+const sortFolders = $<HTMLInputElement>("#sort-folders");
+const closeToTray = $<HTMLInputElement>("#close-to-tray");
+const doneWindow = $<HTMLInputElement>("#done-window");
+const watchClipboard = $<HTMLInputElement>("#watch-clipboard");
 const systemLight = window.matchMedia("(prefers-color-scheme: light)");
+const extension = extensionSetup($("#extension-setup"));
 
 function applyTheme() {
   const system = systemLight.matches ? "light" : "dark";
@@ -28,9 +35,14 @@ function applyTheme() {
 }
 
 function renderStatus() {
-  const proxy = { off: "", pages: "Proxy for sites", all: "Proxy for everything" }[settings.proxyMode];
+  const proxy = { auto: "", off: "", pages: "Proxy for sites", all: "Proxy for everything" }[settings.proxyMode];
   $("#stat-proxy").textContent = settings.proxyUrl ? proxy : "";
-  $("#stat-limit").textContent = settings.rateLimit ? `Limit ${settings.rateLimit} MB/s each` : "";
+  $("#stat-limit").textContent = settings.rateLimit ? `Limit ${settings.rateLimit} MB/s` : "";
+}
+
+function applyDesktopOptions() {
+  const { closeToTray, watchClipboard } = settings;
+  invoke("set_desktop_options", { closeToTray, watchClipboard }).catch(() => {});
 }
 
 const clamp = (value: number, min: number, max: number, fallback: number) =>
@@ -46,6 +58,10 @@ function show() {
   proxyMode.value = settings.proxyMode;
   proxyUrl.value = settings.proxyUrl;
   theme.value = settings.theme;
+  sortFolders.checked = settings.sortFolders;
+  closeToTray.checked = settings.closeToTray;
+  doneWindow.checked = settings.doneWindow;
+  watchClipboard.checked = settings.watchClipboard;
 }
 
 function read() {
@@ -58,11 +74,16 @@ function read() {
   settings.proxyMode = proxyMode.value as ProxyMode;
   settings.proxyUrl = proxyUrl.value.trim();
   settings.theme = theme.value as Theme;
+  settings.sortFolders = sortFolders.checked;
+  settings.closeToTray = closeToTray.checked;
+  settings.doneWindow = doneWindow.checked;
+  settings.watchClipboard = watchClipboard.checked;
   concurrency.value = String(settings.concurrency);
   connections.value = String(settings.connections);
   saveSettings();
   applyTheme();
   renderStatus();
+  applyDesktopOptions();
   fire(engineConfig());
 }
 
@@ -81,16 +102,20 @@ export function initPreferences() {
   [concurrency, connections, rateLimit].forEach(initNumberStepper);
   applyTheme();
   renderStatus();
+  applyDesktopOptions();
   openSection("downloads");
+  renderLogins();
 }
 
-for (const el of [folder, quality, convert, concurrency, connections, rateLimit, proxyMode, proxyUrl, theme]) {
+const fields = [folder, quality, convert, concurrency, connections, rateLimit, proxyMode, proxyUrl, theme];
+for (const el of [...fields, sortFolders, closeToTray, doneWindow, watchClipboard]) {
   el.addEventListener("change", read);
 }
 systemLight.addEventListener("change", applyTheme);
 
 $("#settings-btn").addEventListener("click", async () => {
   dialog.showModal();
+  void extension.show();
   folder.value = await downloadDir();
   autostart.checked = await invoke<boolean>("starts_with_windows").catch(() => false);
 });
@@ -110,10 +135,9 @@ autostart.addEventListener("change", () => {
     showToast("error", "Couldn't change this", String(err));
   });
 });
-$("#extension-folder").addEventListener("click", () => {
-  invoke<string>("extension_dir")
-    .then((path) => openPath(path))
-    .catch((err) => showToast("error", "Couldn't open the extension folder", String(err)));
+$("#setup-again").addEventListener("click", () => {
+  dialog.close();
+  void openSetup();
 });
 
 $("#ytdlp-check").addEventListener("click", () => fire({ cmd: "update_ytdlp" }));
@@ -122,9 +146,12 @@ $("#proxy-test").addEventListener("click", () => {
   fire({ cmd: "test_proxy" });
 });
 
+// Settings and the setup guide both have a place for it.
 export function showProxyResult(message: string, ok?: boolean) {
-  $("#proxy-result").textContent = message;
-  $("#proxy-result").className = ok === false ? "bad" : "";
+  for (const result of document.querySelectorAll(".proxy-result")) {
+    result.textContent = message;
+    result.classList.toggle("bad", ok === false);
+  }
 }
 
 export function showYtdlp(status: "checking" | "current" | "updated" | "failed", version: string, message: string) {

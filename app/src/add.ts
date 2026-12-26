@@ -7,18 +7,20 @@ import { showToast } from "./controls";
 import { create, downloads, EngineRecord, isActive, merge, Status } from "./downloads";
 import { $, fire, plural, send, setStatus } from "./engine";
 import { formatBytes, formatDuration } from "./format";
+import { takeForRelink } from "./relink";
 import { settings } from "./settings";
 import { changed, refresh, select, setFilter } from "./table";
 
 export interface Analysis {
   url: string;
-  kind: "video" | "file";
+  kind: "video" | "file" | "gallery";
   title: string | null;
   duration: number | null;
   thumbnail: string | null;
   filesize: number | null;
   qualities: { height: number; filesize: number | null }[];
   status: Status | null;
+  count: number; // files in an album
 }
 
 type Hints = Record<string, unknown>;
@@ -48,21 +50,23 @@ let urls: string[] = [];
 let hints: Hints = {};
 let analysis: Analysis | null = null;
 let quality = "best";
+let picked: string | null = null; // chosen by hand for the links now in the window
 let typing = 0;
 
 function option(value: string, label: string, size: number | null) {
   const el = document.createElement("label");
   const radio = Object.assign(document.createElement("input"), { type: "radio", name: "quality", value });
   radio.checked = value === quality;
-  radio.addEventListener("change", () => (quality = value));
+  radio.addEventListener("change", () => (quality = picked = value));
   const detail = Object.assign(document.createElement("small"), { textContent: formatBytes(size) });
   el.append(radio, label, detail);
   return el;
 }
 
 function showQualities(list: Analysis["qualities"]) {
-  const offered = list.map((q) => `${q.height}p`);
-  quality = settings.quality === "audio" || offered.includes(settings.quality) ? settings.quality : "best";
+  const offered = ["best", "audio", ...list.map((q) => `${q.height}p`)];
+  const wanted = picked ?? settings.quality;
+  quality = offered.includes(wanted) ? wanted : "best";
   qualities.replaceChildren(
     option("best", "Best available", null),
     ...list.map((q) => option(`${q.height}p`, `${q.height}p`, q.filesize)),
@@ -72,6 +76,10 @@ function showQualities(list: Analysis["qualities"]) {
 }
 
 const COMMON = [2160, 1440, 1080, 720, 480].map((height) => ({ height, filesize: null }));
+
+// Links that are always a video, so the choices can show before the lookup ends.
+const VIDEO_LINK =
+  /^https?:\/\/(www\.|m\.)?(youtube\.com\/(watch|shorts|live)|youtu\.be\/|vimeo\.com\/\d|dailymotion\.com\/video|twitch\.tv\/videos|tiktok\.com\/@[^/]+\/video)/i;
 
 function showInfo(state: "empty" | "busy" | "bad" | "ready", title: string, meta = "", image: string | null = null) {
   $("#add-info").dataset.state = state;
@@ -83,11 +91,23 @@ function showInfo(state: "empty" | "busy" | "bad" | "ready", title: string, meta
   if (image) img.src = image;
 }
 
+// photo[001-020].jpg stands for twenty links.
+function expand(url: string): string[] {
+  const range = url.match(/\[(\d+)-(\d+)\]/);
+  if (!range) return [url];
+  const [whole, first, last] = range;
+  const count = Number(last) - Number(first) + 1;
+  if (count < 1 || count > 500) return [url];
+  const width = first.startsWith("0") ? first.length : 1;
+  return Array.from({ length: count }, (_, i) => url.replace(whole, String(Number(first) + i).padStart(width, "0")));
+}
+
 function look() {
-  const found = linksIn(input.value);
+  const found = linksIn(input.value).flatMap(expand);
   if (found.join() === urls.join() && urls.length) return;
   urls = found;
   analysis = null;
+  picked = null;
   $("#add-quality-field").hidden = true;
   $<HTMLButtonElement>("#add-now").disabled = $<HTMLButtonElement>("#add-later").disabled = !urls.length;
   if (!urls.length) {
@@ -97,6 +117,7 @@ function look() {
     showQualities(COMMON);
   } else {
     showInfo("busy", "Checking the link…");
+    if (VIDEO_LINK.test(urls[0])) showQualities(COMMON);
     send({ cmd: "analyze", url: urls[0], hints: { [urls[0]]: hints[urls[0]] ?? {} } }).catch(() =>
       showInfo("bad", "The download engine isn't running.")
     );
@@ -117,12 +138,15 @@ export function analyzed(result: Analysis) {
   if (!dialog.open || result.url !== urls[0] || urls.length > 1) return;
   analysis = result;
   const facts = [
+    result.kind === "gallery" ? plural(result.count, "file") : "",
     formatDuration(result.duration),
     formatBytes(result.filesize),
     result.status === "done" ? "Downloaded before" : "",
   ];
   showInfo("ready", result.title ?? result.url, facts.filter(Boolean).join(", "), result.thumbnail);
+  // A guess made from the link may have shown the choices for what is not a video.
   if (result.kind === "video") showQualities(result.qualities);
+  else $("#add-quality-field").hidden = true;
 }
 
 export function analyzeFailed(url: string, error: string) {
@@ -280,6 +304,7 @@ interface BrowserJob {
 }
 
 async function runBrowserJob(job: BrowserJob) {
+  if (job.items.length === 1 && takeForRelink(job.items[0])) return;
   const links = job.items.map((item) => item.url);
   const jobHints = Object.fromEntries(job.items.map(({ url, ...rest }) => [url, rest]));
   if (!job.start && !job.later) return openAdd(links.join(" "), jobHints);

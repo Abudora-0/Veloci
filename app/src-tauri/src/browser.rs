@@ -2,6 +2,9 @@
 //! veloci.exe as a one-shot native messaging host, which saves what it was sent
 //! to an inbox file and launches the app again so a running window takes it.
 //! The file keeps cookies off the command line.
+//!
+//! The extension also says hello through the host, so the app knows it is in
+//! place, and so a newer copy installed with the app gets loaded.
 
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
@@ -46,12 +49,28 @@ pub fn take_launch_job(app: &AppHandle) {
 }
 
 // Same folder as Tauri's app_local_data_dir, which isn't available to the host.
-fn inbox() -> Option<PathBuf> {
-    let base = std::env::var_os("LOCALAPPDATA")?;
-    Some(PathBuf::from(base).join("com.veloci.app").join("inbox"))
+fn data_dir() -> Option<PathBuf> {
+    Some(PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("com.veloci.app"))
 }
 
-fn is_web(url: &str) -> bool {
+fn inbox() -> Option<PathBuf> {
+    Some(data_dir()?.join("inbox"))
+}
+
+// The extension folder sits beside the installed app.
+fn shipped_extension() -> Option<PathBuf> {
+    #[cfg(debug_assertions)]
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../extension");
+    #[cfg(not(debug_assertions))]
+    let dir = std::env::current_exe().ok()?.parent()?.join("extension");
+    Some(dir)
+}
+
+fn read_json(path: Option<PathBuf>) -> Option<Value> {
+    serde_json::from_slice(&std::fs::read(path?).ok()?).ok()
+}
+
+pub(crate) fn is_web(url: &str) -> bool {
     let lower = url.to_ascii_lowercase();
     (lower.starts_with("http://") || lower.starts_with("https://"))
         && url.len() <= MAX_URL_LEN
@@ -93,18 +112,78 @@ pub fn default_download_dir(app: AppHandle) -> Result<PathBuf, String> {
 
 /// The extension that was installed with the app, for "Load unpacked".
 #[tauri::command]
-pub fn extension_dir(app: AppHandle) -> Result<PathBuf, String> {
-    #[cfg(debug_assertions)]
-    let dir = {
-        let _ = &app;
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../extension")
-    };
-    #[cfg(not(debug_assertions))]
-    let dir = app.path().resource_dir().map_err(|err| err.to_string())?.join("extension");
+pub fn extension_dir() -> Result<PathBuf, String> {
+    let dir = shipped_extension().ok_or("The app's folder couldn't be found.")?;
     dir.canonicalize()
         // Explorer doesn't take the \\?\ form that canonicalize returns.
         .map(|path| PathBuf::from(path.to_string_lossy().trim_start_matches(r"\\?\")))
         .map_err(|err| format!("{}: {err}", dir.display()))
+}
+
+/// Which browsers have said hello: {"edge": {"version": "0.4.1", "seen": 1700000000}}
+#[tauri::command]
+pub fn extension_status() -> Value {
+    read_json(data_dir().map(|dir| dir.join("extension.json"))).unwrap_or_else(|| json!({}))
+}
+
+// (id, name, program, where it keeps its extensions)
+const BROWSERS: [(&str, &str, &str, &str); 3] = [
+    ("chrome", "Chrome", "chrome.exe", "chrome://extensions"),
+    ("edge", "Edge", "msedge.exe", "edge://extensions"),
+    ("brave", "Brave", "brave.exe", "brave://extensions"),
+];
+
+#[cfg(windows)]
+fn program_path(program: &str) -> Option<PathBuf> {
+    use winreg::{enums::*, RegKey};
+
+    let key = format!(r"Software\Microsoft\Windows\CurrentVersion\App Paths\{program}");
+    [HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE].into_iter().find_map(|hive| {
+        let path: String = RegKey::predef(hive).open_subkey(&key).ok()?.get_value("").ok()?;
+        let path = PathBuf::from(path.trim_matches('"'));
+        path.is_file().then_some(path)
+    })
+}
+
+#[cfg(not(windows))]
+fn program_path(_program: &str) -> Option<PathBuf> {
+    None
+}
+
+/// The browsers on this PC that can take the extension.
+#[tauri::command]
+pub fn browsers() -> Vec<Value> {
+    BROWSERS
+        .iter()
+        .filter(|(_, _, program, _)| program_path(program).is_some())
+        .map(|(id, name, _, page)| json!({ "id": id, "name": name, "page": page }))
+        .collect()
+}
+
+/// Brings up a browser window. Browsers don't let another program open their
+/// extensions page, so the user pastes that address.
+#[tauri::command]
+pub fn open_browser(id: String) -> Result<(), String> {
+    let path = BROWSERS
+        .iter()
+        .find(|browser| browser.0 == id)
+        .and_then(|browser| program_path(browser.2))
+        .ok_or("That browser isn't installed.")?;
+    Command::new(path).spawn().map(drop).map_err(|err| err.to_string())
+}
+
+/// Notes that a browser has the extension, and says which version the app ships.
+fn greet(version: &str, browser: &str) -> Value {
+    let browser = BROWSERS.iter().find(|known| known.0 == browser).map_or("chrome", |known| known.0);
+    if let Some(dir) = data_dir() {
+        let mut status = extension_status();
+        let seen = SystemTime::now().duration_since(UNIX_EPOCH).map(|since| since.as_secs()).unwrap_or_default();
+        status[browser] = json!({ "version": version.chars().take(20).collect::<String>(), "seen": seen });
+        let _ = std::fs::create_dir_all(&dir);
+        let _ = std::fs::write(dir.join("extension.json"), status.to_string());
+    }
+    let shipped = read_json(shipped_extension().map(|dir| dir.join("manifest.json")));
+    json!({ "ok": true, "extension": shipped.as_ref().and_then(|manifest| manifest["version"].as_str()) })
 }
 
 pub fn on_second_launch(app: &AppHandle, args: &[String]) {
@@ -132,18 +211,24 @@ pub fn serve_native_host() -> bool {
     if !from_browser {
         return false;
     }
-    let result = read_job(io::stdin().lock())
-        .and_then(|job| launch(&job).map_err(|err| format!("Couldn't start Veloci: {err}")));
-    let reply = match result {
-        Ok(()) => json!({ "ok": true }),
-        Err(error) => json!({ "ok": false, "error": error }),
-    };
+    let reply = read_message(io::stdin().lock())
+        .and_then(|message| answer(&message))
+        .unwrap_or_else(|error| json!({ "ok": false, "error": error }));
     let _ = write_message(io::stdout().lock(), &reply);
     true
 }
 
+fn answer(message: &Value) -> Result<Value, String> {
+    if let Some(version) = message["hello"].as_str() {
+        return Ok(greet(version, message["browser"].as_str().unwrap_or_default()));
+    }
+    check_job(message)?;
+    launch(message).map_err(|err| format!("Couldn't start Veloci: {err}"))?;
+    Ok(json!({ "ok": true }))
+}
+
 // Native messaging frames are a native-endian u32 length followed by JSON.
-fn read_job(mut input: impl Read) -> Result<Value, String> {
+fn read_message(mut input: impl Read) -> Result<Value, String> {
     let mut length = [0; 4];
     input.read_exact(&mut length).map_err(|err| err.to_string())?;
     let length = u32::from_ne_bytes(length) as usize;
@@ -152,9 +237,7 @@ fn read_job(mut input: impl Read) -> Result<Value, String> {
     }
     let mut body = vec![0; length];
     input.read_exact(&mut body).map_err(|err| err.to_string())?;
-    let job: Value = serde_json::from_slice(&body).map_err(|err| err.to_string())?;
-    check_job(&job)?;
-    Ok(job)
+    serde_json::from_slice(&body).map_err(|err| err.to_string())
 }
 
 fn write_message(mut output: impl Write, message: &Value) -> io::Result<()> {
@@ -240,6 +323,11 @@ pub fn register(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn read_job(input: &[u8]) -> Result<Value, String> {
+        let message = read_message(input)?;
+        check_job(&message).map(|()| message)
+    }
 
     fn frame(json: &str) -> Vec<u8> {
         let mut bytes = (json.len() as u32).to_ne_bytes().to_vec();

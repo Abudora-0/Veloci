@@ -105,6 +105,7 @@
       <span id="engine-status" class="engine-status" data-state="starting"><i></i><span>Starting</span></span>
       <span id="status-msg" role="status"></span>
       <span id="selection-info"></span>
+      <button id="finish-btn" type="button" title="What to do once everything has downloaded"></button>
       <span id="stat-schedule"></span>
       <span id="stat-proxy"></span>
       <span id="stat-limit"></span>
@@ -117,7 +118,7 @@
         <h2 id="add-heading">Add download</h2>
         <div class="field">
           <label for="add-url">Link</label>
-          <input id="add-url" autocomplete="off" spellcheck="false" />
+          <input id="add-url" placeholder="A link, or numbered files such as photo[001-020].jpg" autocomplete="off" spellcheck="false" />
         </div>
         <div id="add-info" class="add-info" data-state="empty">
           <img id="add-thumb" alt="" hidden />
@@ -138,6 +139,22 @@
           <button id="add-cancel" type="button" class="btn">Cancel</button>
           <button id="add-later" type="button" class="btn">Download later</button>
           <button id="add-now" type="submit" class="btn btn-primary">Download</button>
+        </div>
+      </form>
+    </dialog>
+
+    <dialog id="relink-dialog" class="window" aria-labelledby="relink-heading">
+      <form id="relink-form">
+        <h2 id="relink-heading">Change link</h2>
+        <strong id="relink-name"></strong>
+        <p>Paste the new link, or click the download on the site again and the extension fills it in. What was already downloaded is kept.</p>
+        <div class="field">
+          <label for="relink-url">New link</label>
+          <input id="relink-url" autocomplete="off" spellcheck="false" />
+        </div>
+        <div class="window-actions">
+          <button id="relink-cancel" type="button" class="btn">Cancel</button>
+          <button id="relink-save" type="submit" class="btn btn-primary">Change link</button>
         </div>
       </form>
     </dialog>
@@ -201,6 +218,7 @@
             <button type="button" role="tab" data-section="downloads">Downloads</button>
             <button type="button" role="tab" data-section="sites">Video sites</button>
             <button type="button" role="tab" data-section="proxy">Proxy</button>
+            <button type="button" role="tab" data-section="logins">Site logins</button>
             <button type="button" role="tab" data-section="extension">Browser extension</button>
             <button type="button" role="tab" data-section="appearance">General</button>
           </div>
@@ -243,9 +261,13 @@
               </div>
             </div>
             <div class="field">
-              <label for="rate-limit">Speed limit for each download (MB/s)</label>
+              <label for="rate-limit">Speed limit for all downloads together (MB/s)</label>
               <input id="rate-limit" type="number" min="0" step="0.5" placeholder="No limit" />
             </div>
+            <label class="check">
+              <input type="checkbox" id="sort-folders" />
+              <span>Sort into folders by type<small>Video, Music, Pictures, Documents, Programs and Compressed inside the folder above.</small></span>
+            </label>
           </div>
 
           <div class="settings-panel" role="tabpanel" data-panel="sites" hidden>
@@ -261,7 +283,8 @@
             <div class="field">
               <label for="proxy-mode">Use a proxy</label>
               <select id="proxy-mode">
-                <option value="off">Off</option>
+                <option value="auto">Automatically, when a site is blocked</option>
+                <option value="off">Never</option>
                 <option value="pages">To open sites, then download directly</option>
                 <option value="all">For everything</option>
               </select>
@@ -269,22 +292,37 @@
             <div class="field">
               <label for="proxy-url">Proxy address</label>
               <input id="proxy-url" placeholder="socks5://127.0.0.1:40000" autocomplete="off" spellcheck="false" />
-              <small>HTTP or SOCKS5, from your VPN or proxy provider. Only Veloci uses it.</small>
+              <small>HTTP or SOCKS5. Only Veloci uses it. In automatic mode you can leave this empty: Veloci finds Cloudflare WARP, Tor, v2rayN, Clash or NekoRay if one is running.</small>
             </div>
             <div class="field">
               <button id="proxy-test" type="button" class="btn">Test proxy</button>
-              <p id="proxy-result" role="status"></p>
+              <p class="proxy-result" role="status"></p>
             </div>
           </div>
 
+          <div class="settings-panel" role="tabpanel" data-panel="logins" hidden>
+            <p>For sites that ask for a user name and password. The password is encrypted by Windows and only sent to that site.</p>
+            <ul id="logins" class="logins"></ul>
+            <div class="field">
+              <label for="login-site">Site</label>
+              <input id="login-site" placeholder="example.com" autocomplete="off" spellcheck="false" />
+            </div>
+            <div class="pair">
+              <div class="field">
+                <label for="login-user">User name</label>
+                <input id="login-user" autocomplete="off" spellcheck="false" />
+              </div>
+              <div class="field">
+                <label for="login-password">Password</label>
+                <input id="login-password" type="password" autocomplete="new-password" />
+              </div>
+            </div>
+            <button id="login-add" type="button" class="btn">Add sign-in</button>
+          </div>
+
           <div class="settings-panel" role="tabpanel" data-panel="extension" hidden>
-            <p>The extension sends browser downloads and videos to Veloci. It works in Chrome, Edge, Brave and other Chromium browsers that read Chrome's app list.</p>
-            <ol>
-              <li>Open <b>chrome://extensions</b> or <b>edge://extensions</b>.</li>
-              <li>Turn on <b>Developer mode</b>.</li>
-              <li>Press <b>Load unpacked</b> and choose Veloci's extension folder.</li>
-            </ol>
-            <button id="extension-folder" type="button" class="btn">Open the extension folder</button>
+            <p>Adds a Download button to videos and "Download with Veloci" to the right-click menu, and hands the browser's downloads to Veloci.</p>
+            <div id="extension-setup" class="extension-setup"></div>
           </div>
 
           <div class="settings-panel" role="tabpanel" data-panel="appearance" hidden>
@@ -300,9 +338,103 @@
               <input type="checkbox" id="autostart" />
               <span>Start Veloci when Windows starts<small>It opens minimized, ready for the scheduler and the browser.</small></span>
             </label>
+            <label class="check">
+              <input type="checkbox" id="close-to-tray" />
+              <span>Keep running in the tray when closed<small>Downloads carry on. Exit from the tray icon's menu.</small></span>
+            </label>
+            <label class="check">
+              <input type="checkbox" id="done-window" />
+              <span>Show a window when a download finishes</span>
+            </label>
+            <label class="check">
+              <input type="checkbox" id="watch-clipboard" />
+              <span>Watch the clipboard for download links<small>Copy a file or video link and the Add window opens.</small></span>
+            </label>
+            <button id="setup-again" type="button" class="btn">Run the setup guide</button>
           </div>
         </div>
         <div class="window-actions"><button type="submit" class="btn btn-primary">Done</button></div>
+      </form>
+    </dialog>
+
+    <dialog id="setup-dialog" class="window setup-window" aria-labelledby="setup-heading">
+      <form method="dialog">
+        <h2 id="setup-heading">Set up Veloci</h2>
+        <div class="setup-body">
+          <section data-step>
+            <h3>Where should downloads go?</h3>
+            <div class="field">
+              <label for="setup-folder">Save to</label>
+              <div class="with-button">
+                <input id="setup-folder" autocomplete="off" spellcheck="false" />
+                <button id="setup-browse" type="button" class="btn">Browse</button>
+              </div>
+            </div>
+            <p>You can change this, and everything else here, in Settings.</p>
+          </section>
+
+          <section data-step hidden>
+            <h3>Add the browser extension</h3>
+            <p>It puts a Download button on videos and "Download with Veloci" in the right-click menu.</p>
+            <div id="setup-extension" class="extension-setup"></div>
+          </section>
+
+          <section data-step hidden>
+            <h3>Sites your network blocks</h3>
+            <p>Veloci retries a blocked site through a proxy running on this PC. Cloudflare WARP is free: <button id="setup-warp" type="button" class="link">install it</button>, then run these in PowerShell.</p>
+            <pre>warp-cli registration new
+warp-cli mode proxy
+warp-cli connect</pre>
+            <div class="field">
+              <button id="setup-proxy-test" type="button" class="btn">Check for a proxy</button>
+              <p class="proxy-result" role="status"></p>
+            </div>
+            <p>If nothing is blocked for you, skip this.</p>
+          </section>
+
+          <section data-step hidden>
+            <h3>Three ways to download</h3>
+            <ul>
+              <li>On a web page, press <b>Download this video</b>, or right-click a video, picture or link and pick <b>Download with Veloci</b>.</li>
+              <li>Copy a link and paste it into this window with Ctrl+V.</li>
+              <li>Press <b>Grab site</b> to list every video on a page.</li>
+            </ul>
+            <p>Closing the window keeps Veloci in the tray, so downloads carry on.</p>
+          </section>
+        </div>
+        <div class="window-actions">
+          <span id="setup-count"></span>
+          <button id="setup-skip" type="submit" class="btn btn-flat">Skip setup</button>
+          <button id="setup-back" type="button" class="btn">Back</button>
+          <button id="setup-next" type="button" class="btn btn-primary"></button>
+        </div>
+      </form>
+    </dialog>
+
+    <dialog id="done-dialog" class="window confirm" aria-labelledby="done-heading">
+      <form method="dialog">
+        <h2 id="done-heading">Download complete</h2>
+        <div>
+          <strong id="done-name"></strong>
+          <p id="done-path"></p>
+        </div>
+        <label class="check"><input type="checkbox" id="done-again" /><span>Don't show this again</span></label>
+        <div class="window-actions">
+          <button id="done-close" type="button" class="btn">Close</button>
+          <button id="done-reveal" type="button" class="btn">Show in folder</button>
+          <button id="done-open" type="button" class="btn btn-primary" autofocus>Open</button>
+        </div>
+      </form>
+    </dialog>
+
+    <dialog id="countdown-dialog" class="window confirm" aria-labelledby="countdown-heading">
+      <form method="dialog">
+        <h2 id="countdown-heading"></h2>
+        <p>All downloads have finished. Save your work in other programs.</p>
+        <div class="window-actions">
+          <button id="countdown-cancel" type="button" class="btn" autofocus>Cancel</button>
+          <button id="countdown-now" type="button" class="btn btn-primary">Do it now</button>
+        </div>
       </form>
     </dialog>
 

@@ -20,6 +20,7 @@ export interface Download extends Progress {
   order: number; // lower is nearer the top
   status: Status;
   waiting: boolean; // asked to start, no free slot yet
+  place: number | null; // where it is in line while waiting, 1 is next
   title: string | null;
   duration: number | null;
   filesize: number | null;
@@ -62,6 +63,7 @@ export function create(url: string): Download {
     order: --topOrder,
     status: "queued",
     waiting: false,
+    place: null,
     title: null,
     duration: null,
     filesize: null,

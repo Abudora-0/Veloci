@@ -1,16 +1,19 @@
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow, UserAttentionType } from "@tauri-apps/api/window";
 
-import { pauseTargets, remove, startTargets } from "./actions";
+import { pauseAll, pauseTargets, remove, startTargets } from "./actions";
 import { Analysis, analyzed, analyzeFailed, crawled, crawlFailed, engineStopped, linksIn, mergeAll, openAdd, openBrowserJobs } from "./add";
 import { showToast } from "./controls";
-import { create, Download, downloads, EngineRecord, localImage } from "./downloads";
+import { categoryOf, create, Download, downloads, EngineRecord, extensionOf, localImage } from "./downloads";
 import { $, send, setStatus } from "./engine";
-import { parsePercent } from "./format";
+import { downloadFinished, queueFinished } from "./finish";
+import { ordinal, parsePercent } from "./format";
 import { ICONS } from "./icons";
 import { initPreferences, showFfmpeg, showProxyResult, showYtdlp } from "./preferences";
+import { relinked, relinkFailed } from "./relink";
 import { renderSchedule, startScheduler } from "./schedule";
-import { engineConfig } from "./settings";
+import { engineConfig, settings, unlockLogins } from "./settings";
+import { openSetup } from "./setup";
 import { changed, clearProgress, forgetRow, moveSelection, refresh, select, selected, selection, setFilter, visible } from "./table";
 
 // ---- engine events ----------------------------------------------------------------
@@ -104,6 +107,7 @@ function onEngineEvent(e: Record<string, any>) {
     }
     case "download_done":
       update(e.url, { status: "done", waiting: false, destPath: e.dest_path });
+      downloadFinished(downloads.get(e.url)!);
       break;
     case "download_failed":
       update(e.url, { status: "failed", waiting: false, error: e.error });
@@ -114,6 +118,21 @@ function onEngineEvent(e: Record<string, any>) {
       break;
     case "video_paused":
       update(e.url, { status: "paused", waiting: false });
+      break;
+    case "queue":
+      for (const d of downloads.values()) {
+        const place = (e.urls as string[]).indexOf(d.url) + 1 || null;
+        if (d.place !== place) update(d.url, { place });
+      }
+      break;
+    case "moved":
+      setStatus(`Now ${ordinal(e.rank)} of ${e.of} in the queue.`);
+      break;
+    case "relinked":
+      relinked(e.url, e.video as EngineRecord);
+      break;
+    case "relink_failed":
+      relinkFailed(e.error);
       break;
     case "removed":
       for (const url of e.urls as string[]) {
@@ -131,10 +150,14 @@ function onEngineEvent(e: Record<string, any>) {
       setStatus(summary);
       playChime();
       appWindow?.requestUserAttention(UserAttentionType.Informational).catch(() => {});
+      queueFinished();
       break;
     }
     case "ytdlp":
       showYtdlp(e.status, e.version, e.message);
+      break;
+    case "unblocked":
+      setStatus(`That site looked blocked, so Veloci is going through ${e.through}.`);
       break;
     case "proxy_test":
       showProxyResult(e.message, e.ok);
@@ -199,6 +222,26 @@ document.addEventListener("drop", (event) => {
   if (links.length && !document.querySelector("dialog[open]")) void openAdd(links.join(" "));
 });
 
+// ---- the tray and the clipboard -----------------------------------------------------
+
+/** A copied link worth offering: a file, or a video or post on a known site. */
+function worthOffering(url: string) {
+  const path = url.split(/[?#]/)[0];
+  if (extensionOf(path.replace(/^https?:\/\/[^/]+/i, ""))) {
+    const category = categoryOf({ url, destPath: null, title: null } as Download);
+    return category !== "video" || !/\.(html?|php|aspx?)$/i.test(path);
+  }
+  return /(youtube\.com\/(watch|shorts)|youtu\.be\/|instagram\.com\/(p|reel)\/|tiktok\.com\/|(twitter|x)\.com\/[^/]+\/status\/|reddit\.com\/r\/[^/]+\/comments|vimeo\.com\/\d|pinterest\.[a-z.]+\/pin\/|facebook\.com\/(watch|reel)|fb\.watch\/)/i.test(url);
+}
+
+async function offerClipboardLink(url: string) {
+  if (downloads.has(url) || document.querySelector("dialog[open]") || !worthOffering(url)) return;
+  await appWindow?.unminimize();
+  await appWindow?.show();
+  await appWindow?.setFocus();
+  void openAdd(url);
+}
+
 // ---- startup ------------------------------------------------------------------------
 
 for (const slot of document.querySelectorAll<HTMLElement>("[data-icon]")) {
@@ -220,6 +263,7 @@ try {
 initPreferences();
 renderSchedule();
 setFilter("all");
+if (!settings.setupDone) void openSetup();
 
 const listening = [
   listen<Record<string, any>>("engine-event", (event) => onEngineEvent(event.payload)),
@@ -231,6 +275,8 @@ const listening = [
   }),
   // Before the list is loaded, the job waits and is opened then.
   listen("browser-job", () => listLoaded && void openBrowserJobs()),
+  listen<string>("tray", (event) => (event.payload === "add" ? void openAdd() : pauseAll())),
+  listen<string>("clipboard-link", (event) => void offerClipboardLink(event.payload)),
 ];
 
 // The engine takes a moment to start; keep asking until it answers. A send
@@ -248,7 +294,8 @@ function ping() {
     .then(() => send({ cmd: "list_videos" }))
     .catch(() => setEngineState("error", "Engine unavailable"));
 }
-Promise.all(listening).then(() => {
+// Saved passwords have to be readable before the engine is configured.
+Promise.all([...listening, unlockLogins()]).then(() => {
   ping();
   pingTimer = setInterval(ping, 3000);
 });

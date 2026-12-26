@@ -32,3 +32,8 @@ export function parsePercent(text: string | null): number | null {
   const value = parseFloat(text);
   return Number.isNaN(value) ? null : value;
 }
+
+export function ordinal(n: number): string {
+  const tail = n % 100 > 10 && n % 100 < 14 ? "th" : (["th", "st", "nd", "rd"][n % 10] ?? "th");
+  return `${n}${tail}`;
+}

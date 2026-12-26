@@ -6,6 +6,7 @@ import { openPath, openUrl, revealItemInDir } from "@tauri-apps/plugin-opener";
 import { closeMenu, confirmDialog, MenuItem, showMenu, showToast } from "./controls";
 import { canStart, Download, downloads, hasFailed, isActive, isWaiting } from "./downloads";
 import { $, fire, plural, setStatus } from "./engine";
+import { openRelink } from "./relink";
 import { saveSettings, settings } from "./settings";
 import { changed, clearProgress, isFailedView, rowAt, selected, selection, select, targets } from "./table";
 
@@ -66,6 +67,21 @@ async function forget(list: Download[]) {
   if (confirmed) remove(list, true);
 }
 
+async function deleteFiles(list: Download[]) {
+  const confirmed = await confirmDialog(
+    `Delete ${list.length === 1 ? "this file" : `${list.length} files`}?`,
+    "They move to the Recycle Bin and leave the list.",
+    "Delete"
+  );
+  if (!confirmed) return;
+  try {
+    await invoke("recycle", { paths: list.map((d) => d.destPath) });
+    remove(list);
+  } catch (err) {
+    showToast("error", "Couldn't delete", String(err));
+  }
+}
+
 const removeItems = (list: Download[]): MenuItem[] => [
   { label: list.length === 1 ? "Remove from list" : `Remove ${list.length} from list`, run: () => remove(list) },
   { label: "Remove and forget…", run: () => void forget(list) },
@@ -110,6 +126,17 @@ function rowMenu(x: number, y: number, clicked: Download) {
     items.push({ label: "Cancel download", run: () => fire({ cmd: "cancel", urls: urlsOf(stoppable) }) });
   }
   items.push("-");
+  if (list.length === 1 && canStart(clicked)) {
+    items.push({ label: "Change link…", run: () => openRelink(clicked) });
+  }
+  if (list.length === 1 && (clicked.waiting || clicked.status === "queued" || clicked.status === "paused")) {
+    const move = (where: "first" | "up" | "down") => () => fire({ cmd: "move", url: clicked.url, where });
+    items.push("-");
+    items.push({ label: "Move to front of queue", run: move("first") });
+    items.push({ label: "Move up in queue", run: move("up") });
+    items.push({ label: "Move down in queue", run: move("down") });
+    items.push("-");
+  }
   if (list.length === 1) {
     items.push({
       label: "Open web page",
@@ -122,6 +149,10 @@ function rowMenu(x: number, y: number, clicked: Download) {
     run: () => copy(urlsOf(list).join("\n"), list.length === 1 ? "Link" : "Links"),
   });
   items.push("-", ...removeItems(list));
+  const onDisk = list.filter((d) => d.status === "done" && d.destPath);
+  if (onDisk.length) {
+    items.push({ label: onDisk.length === 1 ? "Delete file…" : `Delete ${onDisk.length} files…`, run: () => void deleteFiles(onDisk) });
+  }
   showMenu(x, y, items);
 }
 
