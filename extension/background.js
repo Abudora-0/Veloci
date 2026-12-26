@@ -76,8 +76,12 @@ async function mediaFor(tabId) {
   return (await chrome.storage.session.get(key))[key] ?? [];
 }
 
+const seenKey = (tabId) => `seen:${tabId}`;
+
 async function updateBadge(tabId) {
-  const count = (await mediaFor(tabId)).length;
+  const seen = (await chrome.storage.session.get(seenKey(tabId)))[seenKey(tabId)];
+  // Streams and files, or at least the video on the page.
+  const count = (await mediaFor(tabId)).length || (seen ? 1 : 0);
   try {
     await chrome.action.setBadgeBackgroundColor({ tabId, color: GREEN });
     await chrome.action.setBadgeText({ tabId, text: count ? String(count) : "" });
@@ -116,7 +120,8 @@ chrome.webRequest.onHeadersReceived.addListener(
     if (details.tabId < 0 || details.statusCode >= 300 || PAGE_ONLY.test(hostOf(details.url))) return;
     const found = classify(details.url, details.responseHeaders ?? []);
     if (!found) return;
-    addMedia(details.tabId, { url: details.url, referer: details.documentUrl ?? details.initiator, ...found });
+    const { frameId, documentUrl, initiator, url } = details;
+    addMedia(details.tabId, { url, referer: documentUrl ?? initiator, frameId, ...found });
   },
   { urls: ["http://*/*", "https://*/*"], types: ["media", "xmlhttprequest", "object", "other"] },
   ["responseHeaders"]
@@ -124,9 +129,10 @@ chrome.webRequest.onHeadersReceived.addListener(
 
 chrome.tabs.onUpdated.addListener((tabId, change) => {
   if (change.status !== "loading" || !change.url) return;
-  writing = writing.then(() => chrome.storage.session.remove(mediaKey(tabId))).then(() => updateBadge(tabId));
+  const keys = [mediaKey(tabId), seenKey(tabId)];
+  writing = writing.then(() => chrome.storage.session.remove(keys)).then(() => updateBadge(tabId));
 });
-chrome.tabs.onRemoved.addListener((tabId) => void chrome.storage.session.remove(mediaKey(tabId)));
+chrome.tabs.onRemoved.addListener((tabId) => void chrome.storage.session.remove([mediaKey(tabId), seenKey(tabId)]));
 
 // ---- taking over browser downloads ---------------------------------------
 
@@ -227,28 +233,79 @@ chrome.downloads.onDeterminingFilename.addListener((item, suggest) => {
 
 // ---- menus and messages --------------------------------------------------
 
-chrome.runtime.onInstalled.addListener(() => {
-  chrome.contextMenus.removeAll(() => {
-    chrome.contextMenus.create({ id: "download", title: "Download with Veloci", contexts: ["page", "frame", "link", "video", "audio", "image"] });
-    chrome.contextMenus.create({ id: "links", title: "Download all links with Veloci", contexts: ["page", "frame", "selection"] });
-    chrome.contextMenus.create({ id: "grab", title: "Grab files from this site", contexts: ["page", "frame"] });
-  });
-});
+// One entry per kind of thing, so "Download with Veloci" sits in the menu itself
+// and not under a submenu.
+const MENUS = [
+  { id: "image", title: "Download image with Veloci", contexts: ["image"] },
+  { id: "video", title: "Download video with Veloci", contexts: ["video", "audio"] },
+  { id: "link", title: "Download link with Veloci", contexts: ["link"] },
+  { id: "page", title: "Download with Veloci", contexts: ["page", "frame"] },
+  { id: "links", title: "Download all links with Veloci", contexts: ["selection"] },
+];
 
 function openGrabber(tab, depth) {
   const query = new URLSearchParams({ tab: String(tab.id), url: tab.url ?? "", depth: String(depth) });
   return chrome.tabs.create({ url: `grabber.html?${query}`, index: tab.index + 1 });
 }
 
+async function downloadClicked(info, tab) {
+  const referer = info.frameUrl ?? info.pageUrl;
+  if (info.menuItemId === "link") return sendAndShow([{ url: info.linkUrl, referer }], tab?.id);
+
+  // What the page found under the pointer, which the browser often can't see.
+  const frame = { frameId: info.frameId ?? 0 };
+  const pointed = tab ? await chrome.tabs.sendMessage(tab.id, { type: "pointed" }, frame).catch(() => null) : null;
+  const kind = info.menuItemId === "page" ? pointed?.kind : info.menuItemId;
+  let url;
+  let choose = false; // a whole page: let the app offer qualities first
+  if (kind === "image") url = (pointed?.kind === "image" && pointed.src) || info.srcUrl;
+  else if (kind === "video") {
+    // Players often use blob: sources, which only work inside the page.
+    url = [info.srcUrl, pointed?.src].find(isWeb);
+    if (!url) [url, choose] = [pointed?.page ?? info.pageUrl, true];
+  } else [url, choose] = [info.frameUrl ?? info.pageUrl, true];
+
+  if (!isWeb(url)) return flash(tab?.id, "Veloci can only download http and https links.");
+  return sendAndShow([{ url, referer }], tab?.id, { start: choose ? false : undefined });
+}
+
 chrome.contextMenus.onClicked.addListener((info, tab) => {
-  if (info.menuItemId !== "download") {
-    void openGrabber(tab, info.menuItemId === "grab" ? 1 : 0);
-    return;
+  if (info.menuItemId === "links") void openGrabber(tab, 0);
+  else void downloadClicked(info, tab);
+});
+
+// ---- keeping up with the app ----------------------------------------------
+
+function browserName() {
+  const brands = navigator.userAgentData?.brands.map((b) => b.brand).join(" ") ?? "";
+  return brands.includes("Edge") ? "edge" : brands.includes("Brave") || navigator.brave ? "brave" : "chrome";
+}
+
+// Tells the app the extension is in place. The app answers with the version of
+// the copy it ships, and a newer one is loaded from disk.
+async function hello() {
+  const { version } = chrome.runtime.getManifest();
+  let reply;
+  try {
+    reply = await chrome.runtime.sendNativeMessage(HOST, { hello: version, browser: browserName() });
+  } catch {
+    return; // the app isn't installed, or hasn't run yet
   }
-  // Players often use blob: sources, which only work inside the page.
-  const url = info.linkUrl ?? [info.srcUrl, info.frameUrl, info.pageUrl].find(isWeb);
-  if (!isWeb(url)) void flash(tab?.id, "Veloci can only download http and https links.");
-  else void sendAndShow([{ url, referer: info.frameUrl ?? info.pageUrl }], tab?.id, { start: info.linkUrl || info.srcUrl ? undefined : false });
+  const { reloadedFor } = await chrome.storage.local.get("reloadedFor");
+  if (!reply?.extension || reply.extension === version || reply.extension === reloadedFor) return;
+  await chrome.storage.local.set({ reloadedFor: reply.extension });
+  chrome.runtime.reload();
+}
+
+chrome.runtime.onStartup.addListener(() => void hello());
+
+chrome.runtime.onInstalled.addListener(async () => {
+  chrome.contextMenus.removeAll(() => MENUS.forEach((menu) => chrome.contextMenus.create(menu)));
+  // Tabs that were already open work without being reloaded.
+  for (const tab of await chrome.tabs.query({ url: ["http://*/*", "https://*/*"] })) {
+    chrome.scripting.executeScript({ target: { tabId: tab.id, allFrames: true }, files: ["content.js"] }).catch(() => {});
+  }
+  void hello();
 });
 
 async function handle(message, sender) {
@@ -257,7 +314,21 @@ async function handle(message, sender) {
     bypassAt = Date.now();
     return {};
   }
-  if (message.type === "media") return { media: await mediaFor(tabId) };
+  if (message.type === "media") {
+    // A frame's button offers what that frame's player loaded.
+    const all = await mediaFor(tabId);
+    const own = sender.tab ? all.filter((m) => m.frameId === sender.frameId) : all;
+    return { media: own.length ? own : all };
+  }
+  if (message.type === "seen") {
+    await chrome.storage.session.set({ [seenKey(tabId)]: true });
+    await updateBadge(tabId);
+    return {};
+  }
+  if (message.type === "hello") {
+    void hello();
+    return {};
+  }
   if (message.type === "send") {
     const { start, later, quality } = message;
     return sendAndShow(message.items, tabId, { start, later, quality });

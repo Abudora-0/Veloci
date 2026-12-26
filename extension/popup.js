@@ -33,21 +33,29 @@ $("#site").addEventListener("change", (e) => {
   chrome.storage.local.set({ excluded: settings.excluded });
 });
 
+chrome.runtime.sendMessage({ type: "hello" });
+
+function row(title, detail, item) {
+  const entry = document.createElement("li");
+  const info = document.createElement("div");
+  info.append(title, Object.assign(document.createElement("small"), { textContent: detail }));
+  const button = Object.assign(document.createElement("button"), { type: "button", textContent: "Download" });
+  button.addEventListener("click", () => send(item, button));
+  entry.append(info, button);
+  return entry;
+}
+
 const { media = [] } = await chrome.runtime.sendMessage({ type: "media", tabId: tab.id });
-$("#none").hidden = media.length > 0;
-$("#media").replaceChildren(
-  ...media.map((m) => {
-    const row = document.createElement("li");
-    const info = document.createElement("div");
-    const name = document.createElement("small");
-    name.textContent = [fileName(m.url), formatSize(m.size)].filter(Boolean).join("  ");
-    info.append(m.kind, name);
-    const button = Object.assign(document.createElement("button"), { type: "button", textContent: "Download" });
-    button.addEventListener("click", () => send({ url: m.url, referer: m.referer, title: tab.title }, button));
-    row.append(info, button);
-    return row;
-  })
-);
+const video = web ? await chrome.tabs.sendMessage(tab.id, { type: "page-video" }, { frameId: 0 }).catch(() => null) : null;
+const found = [
+  // Opens in Veloci with every quality the site has.
+  ...(video ? [row("This page's video", video.title, { url: video.url, referer: tab.url })] : []),
+  ...media.map((m) =>
+    row(m.kind, [fileName(m.url), formatSize(m.size)].filter(Boolean).join("  "), { url: m.url, referer: m.referer, title: tab.title })
+  ),
+];
+$("#none").hidden = found.length > 0;
+$("#media").replaceChildren(...found);
 
 for (const id of ["#page", "#links", "#grab"]) $(id).disabled = !web;
 $("#page").addEventListener("click", (e) => send({ url: tab.url, referer: tab.url }, e.target));
